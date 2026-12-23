@@ -232,6 +232,7 @@ export default function FriendsPage() {
               {friendsState.friends.map((friend) => {
                 const fid = friend.friendshipId ?? friend.id;
                 const online = Boolean(friendsState.onlineByFriendship[fid]);
+                const unreadCount = friendsState.unreadByFriendship[fid] ?? 0;
                 const selected = fid === friendsState.activeFriendId;
                 return (
                   <li key={fid}>
@@ -263,9 +264,25 @@ export default function FriendsPage() {
                             {formatRelative(friend.updatedAt)}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                          {friend.lastMessagePreview || (online ? "Online now" : "Offline")}
-                        </p>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p
+                            className={`truncate text-[11px] ${
+                              unreadCount > 0
+                                ? "font-medium text-foreground"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            {friend.lastMessagePreview || (online ? "Online now" : "Offline")}
+                          </p>
+                          {unreadCount > 0 && (
+                            <span
+                              aria-label={`${unreadCount} unread messages`}
+                              className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-accent-foreground"
+                            >
+                              {unreadCount > 99 ? "99+" : unreadCount}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </button>
                   </li>

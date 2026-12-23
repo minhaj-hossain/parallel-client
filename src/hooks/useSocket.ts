@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { io, type Socket } from "socket.io-client";
+import { getConversation, saveMessage } from "@/lib/db-local";
 import { getOrCreateDeviceSecret, setCachedDeviceId } from "@/lib/identity";
 import { siteConfig } from "@/lib/siteConfig";
 
@@ -22,11 +23,37 @@ export interface SafetyWarning {
   message: string;
 }
 
-interface UseSocketOptions {
-  enabled: boolean;
+export interface IncomingFriendNotice {
+  friendshipId: string;
+  alias: string;
+  preview: string;
+  unreadCount: number;
+  senderCount: number;
+  unreadByFriend: Record<string, number>;
 }
 
-export function useSocket({ enabled }: UseSocketOptions) {
+interface IncomingFriendMessagePayload {
+  friendshipId: string;
+  id: string;
+  sender: "me" | "friend";
+  text: string;
+  sentAt: string;
+  filtered?: boolean;
+}
+
+interface UseSocketOptions {
+  enabled: boolean;
+  /**
+   * When true, incoming `friend:message` events are persisted to IndexedDB
+   * and surfaced via `incomingFriendNotice` (used outside `/friends`, e.g. `/chat`).
+   */
+  notifyIncomingFriendMessages?: boolean;
+}
+
+export function useSocket({
+  enabled,
+  notifyIncomingFriendMessages = false,
+}: UseSocketOptions) {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [status, setStatus] = useState<SocketConnectionStatus>("connecting");
   const [onlineCount, setOnlineCount] = useState<number>(0);
@@ -34,9 +61,15 @@ export function useSocket({ enabled }: UseSocketOptions) {
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [bannedInfo, setBannedInfo] = useState<BannedInfo | null>(null);
   const [lastWarning, setLastWarning] = useState<SafetyWarning | null>(null);
+  const [incomingFriendNotice, setIncomingFriendNotice] =
+    useState<IncomingFriendNotice | null>(null);
 
   const clearWarning = useCallback(() => {
     setLastWarning(null);
+  }, []);
+
+  const clearFriendNotice = useCallback(() => {
+    setIncomingFriendNotice(null);
   }, []);
 
   useEffect(() => {
@@ -48,7 +81,8 @@ export function useSocket({ enabled }: UseSocketOptions) {
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
-      reconnectionDelayMax: 5000,
+      reconnectionDelayMax: 10000,
+      randomizationFactor: 0.5,
     });
 
     const initSession = () => {
@@ -90,6 +124,62 @@ export function useSocket({ enabled }: UseSocketOptions) {
       setStatus("banned");
     });
 
+    if (notifyIncomingFriendMessages) {
+      instance.on("friend:message", (payload: IncomingFriendMessagePayload) => {
+        if (!payload || payload.sender !== "friend" || !payload.friendshipId || !payload.id) {
+          return;
+        }
+        const sentAtMs = Date.parse(payload.sentAt) || Date.now();
+        const preview =
+          payload.text.length > 60 ? `${payload.text.slice(0, 60)}…` : payload.text;
+
+        void (async () => {
+          let alias = "Friend";
+          try {
+            const existing = await getConversation(payload.friendshipId);
+            if (existing?.alias) {
+              alias = existing.alias;
+            }
+            await saveMessage(
+              {
+                id: payload.id,
+                conversationId: payload.friendshipId,
+                sender: "stranger",
+                text: payload.text,
+                sentAt: sentAtMs,
+                filtered: payload.filtered,
+              },
+              {
+                type: "friend",
+                alias,
+                friendshipId: payload.friendshipId,
+              }
+            );
+          } catch {
+            // Non-fatal if IndexedDB is blocked
+          }
+
+          setIncomingFriendNotice((prev) => {
+            const nextMap = {
+              ...(prev?.unreadByFriend ?? {}),
+              [payload.friendshipId]:
+                (prev?.unreadByFriend?.[payload.friendshipId] ?? 0) + 1,
+            };
+            const unreadCount = Object.values(nextMap).reduce((sum, n) => sum + n, 0);
+            const senderCount = Object.keys(nextMap).length;
+            return {
+              friendshipId: payload.friendshipId,
+              alias,
+              preview,
+              unreadCount,
+              senderCount,
+              unreadByFriend: nextMap,
+            };
+          });
+        })();
+      });
+    }
+
     instance.on("disconnect", (reason) => {
       setSessionReady(false);
       if (reason === "io server disconnect") {
@@ -113,7 +203,7 @@ export function useSocket({ enabled }: UseSocketOptions) {
       setSocket(null);
       setSessionReady(false);
     };
-  }, [enabled]);
+  }, [enabled, notifyIncomingFriendMessages]);
 
   return {
     socket,
@@ -124,5 +214,7 @@ export function useSocket({ enabled }: UseSocketOptions) {
     bannedInfo,
     lastWarning,
     clearWarning,
+    incomingFriendNotice,
+    clearFriendNotice,
   };
 }

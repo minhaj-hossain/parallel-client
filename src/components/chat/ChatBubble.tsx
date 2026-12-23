@@ -47,7 +47,9 @@ export function ChatBubble({
   }
 
   const isMe = message.sender === "me";
-  const showDeliveryStatus = Boolean(message.failed || message.pending);
+  const showDeliveryStatus = Boolean(
+    message.failed || message.pending || message.undelivered
+  );
   const showMeta = showDeliveryStatus || isTimestampOpen;
 
   const bubbleRadius = isMe
@@ -159,7 +161,7 @@ export function ChatBubble({
               ? "bg-accent text-accent-foreground hover:brightness-105"
               : "border border-border bg-surface text-foreground hover:border-border/80 hover:bg-surface-muted/80"
           } ${message.pending ? "opacity-75" : ""} ${
-            message.failed ? "opacity-55" : ""
+            message.failed || message.undelivered ? "opacity-55" : ""
           } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-background`}
         >
           {message.text}
@@ -180,9 +182,11 @@ export function ChatBubble({
           >
             {message.failed
               ? "Not sent"
-              : message.pending
-                ? "Sending…"
-                : formatTime(message.sentAt)}
+              : message.undelivered
+                ? "Offline — not delivered"
+                : message.pending
+                  ? "Sending…"
+                  : formatTime(message.sentAt)}
           </span>
         </div>
       </div>

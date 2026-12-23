@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowDown } from "lucide-react";
+import { AlertTriangle, ArrowDown, MessageCircle } from "lucide-react";
 import { AGE_VERIFIED_STORAGE_KEY } from "@/components/chat/AgeGateDialog";
 import { ChatBubble, TypingDots } from "@/components/chat/ChatBubble";
 import { ChatComposer } from "@/components/chat/ChatComposer";
@@ -225,6 +225,53 @@ export default function ChatPage() {
           void chat.clearHistory();
         }}
       />
+
+      {/* Inline Friend Message Notification Banner */}
+      {chat.incomingFriendNotice && (
+        <div className="mx-auto mt-2 w-full max-w-2xl px-4">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-accent/30 bg-surface px-3.5 py-2 text-xs text-foreground">
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <MessageCircle className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+              <span className="truncate">
+                {chat.incomingFriendNotice.senderCount > 1 ? (
+                  <>
+                    <strong>
+                      {chat.incomingFriendNotice.senderCount} friends
+                    </strong>{" "}
+                    ({chat.incomingFriendNotice.unreadCount} new):{" "}
+                    {chat.incomingFriendNotice.alias} —{" "}
+                    {chat.incomingFriendNotice.preview}
+                  </>
+                ) : (
+                  <>
+                    <strong>{chat.incomingFriendNotice.alias}</strong>
+                    {chat.incomingFriendNotice.unreadCount > 1
+                      ? ` (${chat.incomingFriendNotice.unreadCount})`
+                      : ""}
+                    : {chat.incomingFriendNotice.preview}
+                  </>
+                )}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-2.5">
+              <Link
+                href="/friends"
+                onClick={chat.clearFriendNotice}
+                className="font-semibold text-accent hover:opacity-80"
+              >
+                Open
+              </Link>
+              <button
+                type="button"
+                onClick={chat.clearFriendNotice}
+                className="cursor-pointer font-medium text-muted-foreground hover:text-foreground"
+              >
+                Dismiss
+              </button>
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Inline Warning / Ban Banner */}
       {chat.lastWarning && (

@@ -16,6 +16,7 @@ export interface ChatMessageItem {
   sentAt: number;
   pending?: boolean;
   failed?: boolean;
+  undelivered?: boolean;
   filtered?: boolean;
 }
 
@@ -89,7 +90,10 @@ function makeTempId(): string {
 }
 
 export function useRandomChat(enabled: boolean) {
-  const socketState = useSocket({ enabled });
+  const socketState = useSocket({
+    enabled,
+    notifyIncomingFriendMessages: true,
+  });
   const { socket, sessionReady, status } = socketState;
 
   const [phase, setPhase] = useState<ChatPhase>("idle");

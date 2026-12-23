@@ -52,6 +52,7 @@ export function useFriends() {
   const [activeFriendId, setActiveFriendId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [onlineByFriendship, setOnlineByFriendship] = useState<Record<string, boolean>>({});
+  const [unreadByFriendship, setUnreadByFriendship] = useState<Record<string, number>>({});
 
   const activeFriendIdRef = useRef<string | null>(null);
   const friendsRef = useRef<LocalConversation[]>([]);
@@ -127,6 +128,13 @@ export function useFriends() {
       return;
     }
 
+    setUnreadByFriendship((prev) => {
+      if (!prev[friendshipId]) return prev;
+      const next = { ...prev };
+      delete next[friendshipId];
+      return next;
+    });
+
     try {
       const localItems = await getMessages(friendshipId);
       setMessages(
@@ -164,10 +172,18 @@ export function useFriends() {
         text: payload.text,
         sentAt: sentAtMs,
         pending: false,
+        undelivered: payload.sender === "me" && payload.delivered === false,
         filtered: payload.filtered,
       };
 
-      // Update active thread if open
+      if (payload.sender === "me" && payload.delivered === false) {
+        setOnlineByFriendship((prev) => ({
+          ...prev,
+          [payload.friendshipId]: false,
+        }));
+      }
+
+      // Update active thread if open, otherwise track unread badge count
       if (activeFriendIdRef.current === payload.friendshipId) {
         setMessages((prev) => {
           if (prev.some((m) => m.id === payload.id)) return prev;
@@ -181,6 +197,11 @@ export function useFriends() {
           }
           return [...prev, confirmed];
         });
+      } else if (payload.sender === "friend") {
+        setUnreadByFriendship((prev) => ({
+          ...prev,
+          [payload.friendshipId]: (prev[payload.friendshipId] ?? 0) + 1,
+        }));
       }
 
       // Persist in IndexedDB (never stored on server)
@@ -335,6 +356,7 @@ export function useFriends() {
     activeFriendId,
     messages,
     onlineByFriendship,
+    unreadByFriendship,
     selectFriend,
     sendMessage,
     renameFriend,
