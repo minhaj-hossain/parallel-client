@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import {
   Ban,
   Bell,
+  Check,
+  CheckCheck,
   Filter,
   Flag,
   LayoutDashboard,
@@ -66,6 +68,50 @@ export function StaffShell({ user }: StaffShellProps) {
   const [refreshToken, setRefreshToken] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
   const [summary, setSummary] = useState<ModStatsResponse | null>(null);
+  const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
+
+  const readStorageKey = `whispr-staff-read-notifs-${user.id}`;
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(readStorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const clean = parsed.filter((id): id is string => typeof id === "string").slice(-200);
+        queueMicrotask(() => setReadNotifIds(clean));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [readStorageKey]);
+
+  const persistReadIds = useCallback(
+    (nextIds: string[]) => {
+      const trimmed = Array.from(new Set(nextIds)).slice(-200);
+      setReadNotifIds(trimmed);
+      try {
+        localStorage.setItem(readStorageKey, JSON.stringify(trimmed));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [readStorageKey]
+  );
+
+  const markNotifRead = useCallback(
+    (id: string) => {
+      persistReadIds([...readNotifIds, id]);
+    },
+    [persistReadIds, readNotifIds]
+  );
+
+  const markAllRead = useCallback(
+    (ids: string[]) => {
+      persistReadIds([...readNotifIds, ...ids]);
+    },
+    [persistReadIds, readNotifIds]
+  );
 
   const searchRef = useRef<HTMLInputElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -150,6 +196,9 @@ export function StaffShell({ user }: StaffShellProps) {
   const openReportsCount = summary?.openReports ?? 0;
   const openRecentReports =
     summary?.analytics?.recentReports.filter((r) => r.status === "OPEN") ?? [];
+  const readIdSet = new Set(readNotifIds);
+  const unreadReports = openRecentReports.filter((r) => !readIdSet.has(r.id));
+  const unreadCount = unreadReports.length;
 
   function renderSidebarContent() {
     return (
@@ -337,17 +386,21 @@ export function StaffShell({ user }: StaffShellProps) {
               <button
                 type="button"
                 onClick={() => setNotifOpen((prev) => !prev)}
-                aria-label="Notifications"
+                aria-label={
+                  unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"
+                }
                 aria-haspopup="menu"
                 aria-expanded={notifOpen}
                 className="relative inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
               >
                 <Bell className="size-4" aria-hidden="true" />
-                {openReportsCount > 0 && (
+                {unreadCount > 0 && (
                   <span
-                    className="absolute top-1.5 right-1.5 size-2 rounded-full bg-amber-400 ring-2 ring-background"
+                    className="absolute -top-0.5 -right-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold leading-4 tabular-nums text-[#0b132b] ring-2 ring-background"
                     aria-hidden="true"
-                  />
+                  >
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </span>
                 )}
               </button>
 
@@ -358,12 +411,26 @@ export function StaffShell({ user }: StaffShellProps) {
                   className="whispr-pop-in absolute right-0 z-40 mt-2 w-80 overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
                 >
                   <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
-                    <span className="text-xs font-semibold text-foreground">
-                      Notifications
-                    </span>
-                    <span className="text-[11px] tabular-nums text-muted-foreground">
-                      {openReportsCount} open
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        Notifications
+                      </span>
+                      {unreadCount > 0 && (
+                        <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-400">
+                          {unreadCount} unread
+                        </span>
+                      )}
+                    </div>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => markAllRead(openRecentReports.map((r) => r.id))}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-accent transition-opacity hover:opacity-80"
+                      >
+                        <CheckCheck className="size-3.5" aria-hidden="true" />
+                        <span>Mark all read</span>
+                      </button>
+                    )}
                   </div>
 
                   {openRecentReports.length === 0 ? (
@@ -372,25 +439,60 @@ export function StaffShell({ user }: StaffShellProps) {
                     </p>
                   ) : (
                     <ul className="max-h-72 divide-y divide-border overflow-y-auto">
-                      {openRecentReports.map((item) => (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            onClick={() => selectTab("reports")}
-                            className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-muted"
+                      {openRecentReports.map((item) => {
+                        const isUnread = !readIdSet.has(item.id);
+                        return (
+                          <li
+                            key={item.id}
+                            className={`flex items-start gap-2 px-3.5 py-2.5 transition-colors hover:bg-surface-muted ${
+                              isUnread ? "bg-amber-500/[0.04]" : "opacity-65"
+                            }`}
                           >
-                            <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-amber-400" />
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-xs font-medium text-foreground">
-                                New report: {item.reason}
-                              </p>
-                              <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
-                                {new Date(item.createdAt).toLocaleString()}
-                              </p>
-                            </div>
-                          </button>
-                        </li>
-                      ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                markNotifRead(item.id);
+                                selectTab("reports");
+                              }}
+                              className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left"
+                            >
+                              <span
+                                className={`mt-1.5 size-1.5 shrink-0 rounded-full ${
+                                  isUnread ? "bg-amber-400" : "bg-transparent"
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className={`truncate text-xs text-foreground ${
+                                    isUnread ? "font-semibold" : "font-normal"
+                                  }`}
+                                >
+                                  New report: {item.reason}
+                                </p>
+                                <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                                  {new Date(item.createdAt).toLocaleString()}
+                                </p>
+                              </div>
+                            </button>
+
+                            {isUnread && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markNotifRead(item.id);
+                                }}
+                                aria-label="Mark as read"
+                                title="Mark as read"
+                                className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface hover:text-accent"
+                              >
+                                <Check className="size-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
 
@@ -400,7 +502,7 @@ export function StaffShell({ user }: StaffShellProps) {
                       onClick={() => selectTab("reports")}
                       className="h-8 w-full cursor-pointer rounded-lg text-xs font-medium text-accent transition-colors hover:bg-surface-muted"
                     >
-                      Open reports queue
+                      Open reports queue ({openReportsCount})
                     </button>
                   </div>
                 </div>
