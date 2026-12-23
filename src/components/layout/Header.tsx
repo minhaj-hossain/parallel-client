@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { siteConfig } from "@/lib/siteConfig";
+import { FriendsHeaderLink } from "./FriendsHeaderLink";
 import { ThemeToggle } from "./ThemeToggle";
 import { WhisprMark } from "./WhisprMark";
 
@@ -24,6 +25,7 @@ export function Header() {
             <span>Online</span>
           </span>
           <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+          <FriendsHeaderLink />
           <ThemeToggle />
         </div>
       </div>
