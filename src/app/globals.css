@@ -1,26 +1,107 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Abyssal Teal — Light Mode */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f4f7fa;
+  --header: #ffffff;
+  --surface: #ffffff;
+  --surface-muted: rgba(11, 19, 43, 0.05);
+  --foreground: #0b132b;
+  --muted-foreground: #475569;
+  --border: rgba(11, 19, 43, 0.1);
+  --accent: #1c7c7a;
+  --accent-foreground: #ffffff;
+  --btn-shadow: 0 2px 8px rgba(11, 19, 43, 0.12);
+}
+
+/* Abyssal Teal — Dark Mode (Default) */
+.dark {
+  --background: #0b132b;
+  --header: #151e36;
+  --surface: #151e36;
+  --surface-muted: rgba(240, 244, 248, 0.07);
+  --foreground: #f0f4f8;
+  --muted-foreground: #8fa3bd;
+  --border: rgba(148, 163, 184, 0.15);
+  --accent: #5bc0be;
+  --accent-foreground: #062022;
+  --btn-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
 }
 
 @theme inline {
   --color-background: var(--background);
+  --color-header: var(--header);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --font-sans: var(--font-geist-sans), "Noto Sans Bengali", "Hind Siliguri", system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+/* Subtle live dot pulse */
+@keyframes whispr-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.whispr-pulse {
+  animation: whispr-pulse 2.4s ease-in-out infinite;
+}
+
+/* Native <dialog> backdrop & entrance */
+dialog.whispr-dialog::backdrop {
+  background: rgba(5, 9, 20, 0.65);
+  backdrop-filter: blur(5px);
+}
+
+@keyframes whispr-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+dialog.whispr-dialog[open] {
+  animation: whispr-dialog-in 160ms ease-out;
+}
+
+/* Smooth typing indicator bounce */
+@keyframes whispr-typing-dot {
+  0%, 80%, 100% {
+    transform: scale(0.7);
+    opacity: 0.4;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.whispr-typing-dot {
+  animation: whispr-typing-dot 1.3s ease-in-out infinite;
 }

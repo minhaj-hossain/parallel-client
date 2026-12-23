@@ -1,29 +1,29 @@
-import { MessageCircle, ShieldCheck } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { siteConfig } from "@/lib/siteConfig";
+import { StartChatButton } from "@/components/chat/AgeGateDialog";
+import { Footer } from "@/components/layout/Footer";
+import { Header } from "@/components/layout/Header";
 
 export default function HomePage() {
   return (
-    <main className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
-      <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-neutral-200 px-3 py-1 text-xs font-medium text-neutral-600 dark:border-neutral-800 dark:text-neutral-400">
-        <ShieldCheck className="size-3.5" />
-        18+ Anonymous · Zero Sign-Up
-      </div>
+    <div className="flex min-h-dvh flex-col">
+      <Header />
 
-      <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
-        {siteConfig.name}
-      </h1>
+      <main className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
+        <h1 className="max-w-lg text-3xl font-semibold tracking-tight leading-[1.1] sm:text-5xl">
+          Talk to a stranger.
+        </h1>
 
-      <p className="mt-4 max-w-md text-sm leading-relaxed text-neutral-600 sm:text-base dark:text-neutral-400">
-        {siteConfig.description}
-      </p>
+        <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted-foreground sm:text-base">
+          Private 1-on-1 anonymous chat. Instant match, zero sign-up.
+        </p>
 
-      <div className="mt-8 flex items-center gap-3">
-        <Button size="lg" disabled>
-          <MessageCircle />
-          Start Chat (Coming Soon)
-        </Button>
-      </div>
-    </main>
+        <StartChatButton />
+
+        <p className="mt-4 text-xs text-muted-foreground">
+          18+ &middot; No account &middot; Saved only in your browser
+        </p>
+      </main>
+
+      <Footer />
+    </div>
   );
 }
