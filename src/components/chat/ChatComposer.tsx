@@ -30,6 +30,20 @@ export function ChatComposer({
   function resetHeight() {
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
+      textareaRef.current.style.overflowY = "hidden";
+    }
+  }
+
+  function resizeTextarea(el: HTMLTextAreaElement) {
+    const maxHeight =
+      typeof window !== "undefined" && window.innerWidth >= 640 ? 148 : 120;
+    el.style.height = "auto";
+    if (el.scrollHeight > maxHeight) {
+      el.style.height = `${maxHeight}px`;
+      el.style.overflowY = "auto";
+    } else {
+      el.style.height = `${el.scrollHeight}px`;
+      el.style.overflowY = "hidden";
     }
   }
 
@@ -49,8 +63,7 @@ export function ChatComposer({
 
     const el = textareaRef.current;
     if (el) {
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+      resizeTextarea(el);
     }
   }
 
@@ -108,7 +121,7 @@ export function ChatComposer({
             onBlur={() => onTyping(false)}
             placeholder={disabled ? "Waiting for a match…" : "Write a message…"}
             aria-label="Message"
-            className="max-h-[120px] min-h-[38px] flex-1 resize-none bg-transparent py-2 text-sm leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-sm leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
 
           <button

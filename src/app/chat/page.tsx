@@ -1,41 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { AlertTriangle, Check, Trash2, WifiOff } from "lucide-react";
+import { AlertTriangle, ArrowDown } from "lucide-react";
 import { AGE_VERIFIED_STORAGE_KEY } from "@/components/chat/AgeGateDialog";
 import { ChatBubble, TypingDots } from "@/components/chat/ChatBubble";
 import { ChatComposer } from "@/components/chat/ChatComposer";
-import { ThemeToggle } from "@/components/layout/ThemeToggle";
-import { useRandomChat } from "@/hooks/useRandomChat";
-import { siteConfig } from "@/lib/siteConfig";
+import { ChatHeader } from "@/components/chat/ChatHeader";
+import {
+  MessageActionMenu,
+  type MessageMenuAnchor,
+} from "@/components/chat/MessageActionMenu";
+import { MutualFriendCard } from "@/components/chat/MutualFriendCard";
+import { ReportDialog } from "@/components/chat/ReportDialog";
+import { useRandomChat, type ChatMessageItem } from "@/hooks/useRandomChat";
 
-function WhisprMark({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      className={className}
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden="true"
-    >
-      <path
-        d="M4 12a8 8 0 0 1 13.6-5.7"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M20 12a8 8 0 0 1-13.6 5.7"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        opacity="0.45"
-      />
-      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-    </svg>
-  );
-}
+const GROUP_WINDOW_MS = 60_000;
+const NEAR_BOTTOM_PX = 120;
 
 function subscribeStorage(callback: () => void) {
   window.addEventListener("storage", callback);
@@ -57,16 +38,153 @@ export default function ChatPage() {
     () => null
   );
   const [inlineVerified, setInlineVerified] = useState(false);
+  const [expandedTimestampId, setExpandedTimestampId] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{
+    message: ChatMessageItem;
+    anchor: MessageMenuAnchor | null;
+  } | null>(null);
+  const [showScrollButton, setShowScrollButton] = useState(false);
+  const [seenCount, setSeenCount] = useState(0);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const ageChecked = storedVerified !== null;
   const ageVerified = Boolean(storedVerified) || inlineVerified;
 
   const chat = useRandomChat(ageChecked && ageVerified);
+  const scrollContainerRef = useRef<HTMLElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const scrollbarHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flashScrollbar = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.setAttribute("data-scrolling", "true");
+    if (scrollbarHideTimerRef.current) {
+      clearTimeout(scrollbarHideTimerRef.current);
+    }
+    scrollbarHideTimerRef.current = setTimeout(() => {
+      el.removeAttribute("data-scrolling");
+      scrollbarHideTimerRef.current = null;
+    }, 850);
+  }, []);
+
+  const cancelAutoScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
+
+  const smoothScrollToBottom = useCallback(
+    (duration = 280) => {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+
+      cancelAutoScroll();
+
+      const prefersReduced =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      const targetTop = el.scrollHeight - el.clientHeight;
+      const startTop = el.scrollTop;
+      const distance = targetTop - startTop;
+
+      if (Math.abs(distance) < 2) return;
+
+      if (prefersReduced || duration <= 0) {
+        el.scrollTop = targetTop;
+        return;
+      }
+
+      const startTime = performance.now();
+      const step = (now: number) => {
+        const elapsed = now - startTime;
+        const progress = Math.min(elapsed / duration, 1);
+        // Ease-out cubic: silky start, soft landing
+        const eased = 1 - Math.pow(1 - progress, 3);
+        const liveTarget = el.scrollHeight - el.clientHeight;
+        el.scrollTop = startTop + (liveTarget - startTop) * eased;
+
+        if (progress < 1) {
+          scrollRafRef.current = requestAnimationFrame(step);
+        } else {
+          scrollRafRef.current = null;
+        }
+      };
+
+      scrollRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelAutoScroll]
+  );
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat.messages.length, chat.partnerTyping, chat.phase]);
+    return () => {
+      cancelAutoScroll();
+      if (scrollbarHideTimerRef.current) {
+        clearTimeout(scrollbarHideTimerRef.current);
+      }
+    };
+  }, [cancelAutoScroll]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    flashScrollbar();
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < NEAR_BOTTOM_PX;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollButton(!nearBottom);
+    if (nearBottom) {
+      setSeenCount(chat.messages.length);
+    }
+  }, [chat.messages.length, flashScrollbar]);
+
+  const scrollToBottom = useCallback(() => {
+    isNearBottomRef.current = true;
+    setShowScrollButton(false);
+    setSeenCount(chat.messages.length);
+    smoothScrollToBottom(320);
+  }, [chat.messages.length, smoothScrollToBottom]);
+
+  useEffect(() => {
+    if (isNearBottomRef.current) {
+      smoothScrollToBottom(260);
+    }
+  }, [chat.messages.length, chat.partnerTyping, smoothScrollToBottom]);
+
+  useEffect(() => {
+    isNearBottomRef.current = true;
+    smoothScrollToBottom(220);
+  }, [chat.phase, smoothScrollToBottom]);
+
+  const handleToggleTimestamp = useCallback(
+    (id: string) => {
+      const isOpening = expandedTimestampId !== id;
+      setExpandedTimestampId(isOpening ? id : null);
+      // If user toggles the last message while near bottom, gently glide down so the timestamp isn't clipped
+      if (isOpening && isNearBottomRef.current) {
+        const lastId = chat.messages[chat.messages.length - 1]?.id;
+        if (id === lastId) {
+          requestAnimationFrame(() => smoothScrollToBottom(260));
+        }
+      }
+    },
+    [expandedTimestampId, chat.messages, smoothScrollToBottom]
+  );
+
+  const handleOpenMenu = useCallback(
+    (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => {
+      setMenuState({ message, anchor });
+    },
+    []
+  );
+
+  const handleCloseMenu = useCallback(() => {
+    setMenuState(null);
+  }, []);
 
   function handleConfirmAgeInline() {
     try {
@@ -80,56 +198,33 @@ export default function ChatPage() {
   const isOffline =
     chat.status === "disconnected" || chat.status === "reconnecting" || chat.status === "banned";
 
+  const unreadCount = showScrollButton
+    ? chat.messages
+        .slice(Math.min(seenCount, chat.messages.length))
+        .filter((m) => m.sender === "stranger").length
+    : 0;
+
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
-      {/* Floating Dusk Pill Header */}
-      <header className="w-full shrink-0 px-3 pt-3 sm:px-6 sm:pt-4">
-        <div className="mx-auto flex h-12 max-w-2xl items-center justify-between rounded-full border border-border bg-header/95 px-4 backdrop-blur-md sm:px-5">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-2 rounded-full text-sm font-semibold tracking-[-0.02em] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-header"
-          >
-            <WhisprMark className="size-5 text-accent" />
-            <span>{siteConfig.name}</span>
-          </Link>
-
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums">
-              {chat.status === "connected" ? (
-                <>
-                  <span className="whispr-pulse size-1.5 rounded-full bg-accent" aria-hidden="true" />
-                  <span>{chat.onlineCount > 0 ? `${chat.onlineCount} online` : "Online"}</span>
-                </>
-              ) : chat.status === "banned" ? (
-                <span className="text-red-400">Banned</span>
-              ) : (
-                <>
-                  <WifiOff className="size-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Reconnecting…</span>
-                </>
-              )}
-            </span>
-
-            <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-
-            <button
-              type="button"
-              onClick={() => void chat.clearHistory()}
-              aria-label="Clear local chat history"
-              title="Clear local chats"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {chat.clearedNotice ? (
-                <Check className="size-3.5 text-accent" aria-hidden="true" />
-              ) : (
-                <Trash2 className="size-3.5" aria-hidden="true" />
-              )}
-            </button>
-
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+      {/* Contextual Floating Chat Header */}
+      <ChatHeader
+        status={chat.status}
+        phase={chat.phase}
+        partnerAlias={chat.partnerAlias}
+        partnerTyping={chat.partnerTyping}
+        partnerReconnecting={chat.partnerReconnecting}
+        onlineCount={chat.onlineCount}
+        clearedNotice={chat.clearedNotice}
+        friendState={chat.friendState}
+        onRequestFriend={chat.requestFriend}
+        onConfirmBlock={chat.blockStranger}
+        onOpenReport={() => setReportOpen(true)}
+        onClearHistory={() => {
+          setExpandedTimestampId(null);
+          setMenuState(null);
+          void chat.clearHistory();
+        }}
+      />
 
       {/* Inline Warning / Ban Banner */}
       {chat.lastWarning && (
@@ -151,80 +246,161 @@ export default function ChatPage() {
       )}
 
       {/* Main Chat Area */}
-      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-6">
-        {!ageChecked ? null : !ageVerified ? (
-          <div className="m-auto max-w-sm rounded-2xl border border-border bg-surface p-6 text-center">
-            <h1 className="text-base font-semibold">Are you 18+?</h1>
-            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-              Please confirm you are at least 18 years old before joining a random chat.
-            </p>
-            <div className="mt-5 flex justify-center gap-2">
-              <Link
-                href="/"
-                className="inline-flex h-10 items-center justify-center rounded-full border border-border px-4 text-xs font-medium text-foreground hover:bg-surface-muted"
-              >
-                Go back
-              </Link>
-              <button
-                type="button"
-                onClick={handleConfirmAgeInline}
-                className="inline-flex h-10 cursor-pointer items-center justify-center rounded-full bg-accent px-5 text-xs font-semibold text-accent-foreground hover:opacity-90"
-              >
-                Yes, I&apos;m 18+
-              </button>
-            </div>
-          </div>
-        ) : chat.status === "banned" && chat.bannedInfo ? (
-          <div className="m-auto max-w-sm rounded-2xl border border-border bg-surface p-6 text-center">
-            <h1 className="text-base font-semibold">Access Restricted</h1>
-            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-              {chat.bannedInfo.reason}
-            </p>
-            {chat.bannedInfo.expiresAt && (
-              <p className="mt-2 text-[11px] text-muted-foreground">
-                Expires: {new Date(chat.bannedInfo.expiresAt).toLocaleString()}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <main
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          onWheel={cancelAutoScroll}
+          onTouchStart={cancelAutoScroll}
+          className="whispr-scroll mx-auto flex w-full max-w-2xl flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-6"
+        >
+          {!ageChecked ? null : !ageVerified ? (
+            <div className="m-auto w-full max-w-sm rounded-xl border border-border bg-surface p-6 text-left shadow-2xl">
+              <h1 className="text-base font-semibold">Are you 18+?</h1>
+              <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                Whispr is for adults only. Be respectful, and don&apos;t share phone
+                numbers or links.
               </p>
-            )}
-          </div>
-        ) : chat.phase === "searching" ? (
-          <div className="m-auto flex flex-col items-center text-center">
-            <div className="whispr-pulse size-3 rounded-full bg-accent" aria-hidden="true" />
-            <p className="mt-4 text-sm font-medium text-foreground">Looking for a stranger…</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Usually takes just a moment.
-            </p>
-            <button
-              type="button"
-              onClick={chat.stopChat}
-              className="mt-6 inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-border px-5 text-xs font-medium text-foreground transition-colors hover:bg-surface-muted"
-            >
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-1 flex-col justify-end space-y-2.5">
-            {chat.messages.map((msg) => (
-              <ChatBubble key={msg.id} message={msg} />
-            ))}
-            {chat.partnerTyping && <TypingDots />}
-
-            {(chat.phase === "idle" || chat.phase === "ended") && (
-              <div className="flex flex-col items-center py-6 text-center">
+              <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <Link
+                  href="/"
+                  className="inline-flex h-10 items-center justify-center rounded-md border border-border bg-transparent px-4 text-xs font-medium text-foreground transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                >
+                  Leave
+                </Link>
                 <button
                   type="button"
-                  onClick={chat.startSearch}
-                  disabled={!chat.sessionReady || isOffline}
-                  className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-accent px-7 text-sm font-semibold text-accent-foreground shadow-[var(--btn-shadow)] transition-transform hover:-translate-y-px active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={handleConfirmAgeInline}
+                  className="inline-flex h-10 cursor-pointer items-center justify-center rounded-md bg-accent px-5 text-xs font-semibold text-accent-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
                 >
-                  Find New Stranger
+                  Yes, I&apos;m 18+
                 </button>
               </div>
-            )}
+            </div>
+          ) : chat.status === "banned" && chat.bannedInfo ? (
+            <div className="m-auto max-w-sm rounded-2xl border border-border bg-surface p-6 text-center">
+              <h1 className="text-base font-semibold">Access Restricted</h1>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                {chat.bannedInfo.reason}
+              </p>
+              {chat.bannedInfo.expiresAt && (
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Expires: {new Date(chat.bannedInfo.expiresAt).toLocaleString()}
+                </p>
+              )}
+            </div>
+          ) : chat.phase === "searching" ? (
+            <div className="m-auto flex flex-col items-center text-center">
+              <div className="whispr-pulse size-3 rounded-full bg-accent" aria-hidden="true" />
+              <p className="mt-4 text-sm font-medium text-foreground">Looking for a stranger…</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Usually takes just a moment.
+              </p>
+              <button
+                type="button"
+                onClick={chat.stopChat}
+                className="mt-6 inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-border px-5 text-xs font-medium text-foreground transition-colors hover:bg-surface-muted"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col justify-end">
+              {chat.messages.map((msg, idx) => {
+                const prev = idx > 0 ? chat.messages[idx - 1] : null;
+                const next = idx < chat.messages.length - 1 ? chat.messages[idx + 1] : null;
 
-            <div ref={scrollEndRef} />
+                const isFirstInGroup =
+                  !prev ||
+                  prev.sender === "system" ||
+                  msg.sender === "system" ||
+                  prev.sender !== msg.sender ||
+                  Math.abs(msg.sentAt - prev.sentAt) > GROUP_WINDOW_MS;
+
+                const isLastInGroup =
+                  !next ||
+                  next.sender === "system" ||
+                  msg.sender === "system" ||
+                  next.sender !== msg.sender ||
+                  Math.abs(next.sentAt - msg.sentAt) > GROUP_WINDOW_MS;
+
+                if (msg.id.startsWith("sys-friend-")) {
+                  return (
+                    <MutualFriendCard
+                      key={msg.id}
+                      currentAlias={chat.partnerAlias}
+                      onSave={(alias) => {
+                        void chat.renameCurrentFriend(alias);
+                      }}
+                    />
+                  );
+                }
+
+                return (
+                  <ChatBubble
+                    key={msg.id}
+                    message={msg}
+                    isFirstInGroup={isFirstInGroup}
+                    isLastInGroup={isLastInGroup}
+                    isTimestampOpen={expandedTimestampId === msg.id}
+                    onToggleTimestamp={handleToggleTimestamp}
+                    onOpenMenu={handleOpenMenu}
+                  />
+                );
+              })}
+              {chat.partnerTyping && <TypingDots />}
+
+              {(chat.phase === "idle" || chat.phase === "ended") && (
+                <div className="flex flex-col items-center py-6 text-center">
+                  <button
+                    type="button"
+                    onClick={chat.startSearch}
+                    disabled={!chat.sessionReady || isOffline}
+                    className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-accent px-7 text-sm font-semibold text-accent-foreground shadow-[var(--btn-shadow)] transition-transform hover:-translate-y-px active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Find New Stranger
+                  </button>
+                </div>
+              )}
+
+              <div ref={scrollEndRef} />
+            </div>
+          )}
+        </main>
+
+        {/* Floating Scroll-to-Bottom Button (smooth fade + slide) */}
+        {ageChecked && ageVerified && chat.phase !== "searching" && (
+          <div
+            className={`pointer-events-none absolute inset-x-0 bottom-3 flex justify-center transition-all duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              showScrollButton
+                ? "translate-y-0 opacity-100"
+                : "translate-y-2 opacity-0"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              tabIndex={showScrollButton ? 0 : -1}
+              aria-hidden={!showScrollButton}
+              aria-label={
+                unreadCount > 0
+                  ? `Scroll to latest (${unreadCount} new)`
+                  : "Scroll to latest message"
+              }
+              className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface/95 px-3 text-xs font-medium text-foreground shadow-lg backdrop-blur-md transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:bg-surface active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                showScrollButton ? "pointer-events-auto" : "pointer-events-none"
+              }`}
+            >
+              <ArrowDown className="size-3.5 text-accent" aria-hidden="true" />
+              {unreadCount > 0 && (
+                <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-foreground tabular-nums">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
           </div>
         )}
-      </main>
+      </div>
 
       {/* Pinned Composer Dock */}
       {ageChecked && ageVerified && chat.status !== "banned" && (
@@ -238,6 +414,20 @@ export default function ChatPage() {
           onStop={chat.stopChat}
         />
       )}
+
+      {/* Long-press / Right-click Message Action Menu */}
+      <MessageActionMenu
+        message={menuState?.message ?? null}
+        anchor={menuState?.anchor ?? null}
+        onClose={handleCloseMenu}
+      />
+
+      {/* Report Dialog */}
+      <ReportDialog
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        onSubmit={chat.reportStranger}
+      />
     </div>
   );
 }

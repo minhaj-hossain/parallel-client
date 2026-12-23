@@ -6,6 +6,7 @@ import { useSocket } from "./useSocket";
 
 export type ChatPhase = "idle" | "searching" | "chatting" | "ended";
 export type ChatEndReason = "stranger_left" | "you_left" | "reported" | "disconnected";
+export type FriendRequestState = "none" | "pending_me" | "pending_them" | "mutual";
 
 export interface ChatMessageItem {
   id: string;
@@ -14,6 +15,7 @@ export interface ChatMessageItem {
   text: string;
   sentAt: number;
   pending?: boolean;
+  failed?: boolean;
   filtered?: boolean;
 }
 
@@ -43,8 +45,28 @@ interface ServerEndedPayload {
   reason: ChatEndReason;
 }
 
+interface ServerMessageFailedPayload {
+  roomId: string;
+  tempId: string;
+  reason?: string;
+}
+
+interface ServerPartnerReconnectPayload {
+  roomId: string;
+  graceMs?: number;
+}
+
+interface ServerFriendStatusPayload {
+  roomId: string;
+  state: "pending_me" | "pending_them" | "mutual";
+  friendshipId?: string;
+  alias?: string;
+}
+
 const TYPING_STOP_DELAY_MS = 2000;
 const TYPING_THROTTLE_MS = 1500;
+const SEND_TIMEOUT_MS = 5000;
+const RESUME_WAIT_MS = 2500;
 
 function formatEndReason(reason: ChatEndReason): string {
   switch (reason) {
@@ -75,14 +97,48 @@ export function useRandomChat(enabled: boolean) {
   const [partnerAlias, setPartnerAlias] = useState<string>("Stranger");
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [partnerTyping, setPartnerTyping] = useState<boolean>(false);
+  const [partnerReconnecting, setPartnerReconnecting] = useState<boolean>(false);
+  const [friendState, setFriendState] = useState<FriendRequestState>("none");
+  const [friendshipId, setFriendshipId] = useState<string | null>(null);
   const [endReason, setEndReason] = useState<ChatEndReason | null>(null);
   const [clearedNotice, setClearedNotice] = useState<boolean>(false);
 
   const autoJoinedRef = useRef(false);
+  const phaseRef = useRef<ChatPhase>("idle");
   const activeRoomRef = useRef<string | null>(null);
   const partnerAliasRef = useRef<string>("Stranger");
   const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
+  const sendTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const resumeCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hadConnectedOnceRef = useRef(false);
+
+  const clearSendTimer = useCallback((tempId?: string) => {
+    if (!tempId) return;
+    const timer = sendTimersRef.current.get(tempId);
+    if (timer) {
+      clearTimeout(timer);
+      sendTimersRef.current.delete(tempId);
+    }
+  }, []);
+
+  const clearAllSendTimers = useCallback(() => {
+    for (const timer of sendTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    sendTimersRef.current.clear();
+  }, []);
+
+  const clearResumeTimer = useCallback(() => {
+    if (resumeCheckTimerRef.current) {
+      clearTimeout(resumeCheckTimerRef.current);
+      resumeCheckTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
 
   useEffect(() => {
     activeRoomRef.current = roomId;
@@ -107,20 +163,63 @@ export function useRandomChat(enabled: boolean) {
   const startSearch = useCallback(() => {
     if (!socket || !sessionReady) return;
     stopTypingEmitter();
+    clearAllSendTimers();
+    clearResumeTimer();
     setMessages([]);
     setPartnerTyping(false);
+    setPartnerReconnecting(false);
+    setFriendState("none");
+    setFriendshipId(null);
     setEndReason(null);
     setRoomId(null);
     setPhase("searching");
     socket.emit("queue:join", { language: "any" });
-  }, [socket, sessionReady, stopTypingEmitter]);
+  }, [socket, sessionReady, stopTypingEmitter, clearAllSendTimers, clearResumeTimer]);
 
-  // Auto-join matchmaking queue once on initial session readiness
+  // Auto-join matchmaking queue on initial session readiness, re-join on reconnect if searching,
+  // and verify stale rooms if the user reconnected while supposedly "chatting".
   useEffect(() => {
-    if (!enabled || !sessionReady || !socket || autoJoinedRef.current) return;
-    autoJoinedRef.current = true;
-    socket.emit("queue:join", { language: "any" });
-  }, [enabled, sessionReady, socket]);
+    if (!enabled || !socket) return;
+    if (!sessionReady) {
+      return;
+    }
+
+    const isReconnect = hadConnectedOnceRef.current;
+    hadConnectedOnceRef.current = true;
+
+    if (!autoJoinedRef.current || (phaseRef.current === "searching" && !activeRoomRef.current)) {
+      autoJoinedRef.current = true;
+      socket.emit("queue:join", { language: "any" });
+      return;
+    }
+
+    // Layer 1 + 2: After reconnect, wait briefly for server's `chat:resumed`.
+    // If it doesn't arrive (grace expired or server restarted), end the dead room cleanly.
+    if (isReconnect && phaseRef.current === "chatting" && activeRoomRef.current) {
+      const staleRoomId = activeRoomRef.current;
+      clearResumeTimer();
+      resumeCheckTimerRef.current = setTimeout(() => {
+        resumeCheckTimerRef.current = null;
+        if (phaseRef.current !== "chatting" || activeRoomRef.current !== staleRoomId) return;
+
+        clearAllSendTimers();
+        setPartnerTyping(false);
+        setPartnerReconnecting(false);
+        setRoomId(null);
+        setEndReason("disconnected");
+        setPhase("ended");
+        setMessages((prev) => [
+          ...prev.map((m) => (m.pending ? { ...m, pending: false, failed: true } : m)),
+          {
+            id: `sys-lost-${staleRoomId}-${Date.now()}`,
+            sender: "system",
+            text: "Connection lost. This chat has ended.",
+            sentAt: Date.now(),
+          },
+        ]);
+      }, RESUME_WAIT_MS);
+    }
+  }, [enabled, sessionReady, socket, clearAllSendTimers, clearResumeTimer]);
 
   // Register real-time chat listeners
   useEffect(() => {
@@ -133,10 +232,14 @@ export function useRandomChat(enabled: boolean) {
     };
 
     const handleMatched = (payload: ServerMatchedPayload) => {
+      clearResumeTimer();
       const alias = payload.partnerAlias || "Stranger";
       setRoomId(payload.roomId);
       setPartnerAlias(alias);
       setPartnerTyping(false);
+      setPartnerReconnecting(false);
+      setFriendState("none");
+      setFriendshipId(null);
       setEndReason(null);
       setPhase("chatting");
       setMessages([
@@ -158,7 +261,57 @@ export function useRandomChat(enabled: boolean) {
       });
     };
 
+    const handleResumed = (payload: ServerMatchedPayload) => {
+      clearResumeTimer();
+      setRoomId(payload.roomId);
+      setPartnerAlias(payload.partnerAlias || partnerAliasRef.current || "Stranger");
+      setPartnerReconnecting(false);
+      setPhase("chatting");
+    };
+
+    const handlePartnerReconnecting = (payload: ServerPartnerReconnectPayload) => {
+      if (activeRoomRef.current && payload.roomId !== activeRoomRef.current) return;
+      setPartnerTyping(false);
+      setPartnerReconnecting(true);
+    };
+
+    const handlePartnerReconnected = (payload: ServerPartnerReconnectPayload) => {
+      if (activeRoomRef.current && payload.roomId !== activeRoomRef.current) return;
+      setPartnerReconnecting(false);
+    };
+
+    const handleFriendStatus = (payload: ServerFriendStatusPayload) => {
+      if (activeRoomRef.current && payload.roomId !== activeRoomRef.current) return;
+      setFriendState(payload.state);
+      if (payload.state === "mutual" && payload.friendshipId) {
+        const fid = payload.friendshipId;
+        const alias = payload.alias || "Friend";
+        setFriendshipId(fid);
+
+        upsertConversation({
+          id: fid,
+          type: "friend",
+          alias,
+          friendshipId: fid,
+          updatedAt: Date.now(),
+        }).catch(() => {
+          // Non-fatal if IndexedDB is blocked
+        });
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `sys-friend-${fid}`,
+            sender: "system",
+            text: "You are now mutual friends! Visit Friends anytime to chat again.",
+            sentAt: Date.now(),
+          },
+        ]);
+      }
+    };
+
     const handleMessage = (payload: ServerMessagePayload) => {
+      clearSendTimer(payload.tempId);
       const sentAtMs = Date.parse(payload.sentAt) || Date.now();
       const confirmed: ChatMessageItem = {
         id: payload.id,
@@ -183,6 +336,7 @@ export function useRandomChat(enabled: boolean) {
 
       if (payload.sender === "stranger") {
         setPartnerTyping(false);
+        setPartnerReconnecting(false);
       }
 
       saveMessage(
@@ -203,6 +357,15 @@ export function useRandomChat(enabled: boolean) {
       });
     };
 
+    const handleMessageFailed = (payload: ServerMessageFailedPayload) => {
+      clearSendTimer(payload.tempId);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.tempId === payload.tempId ? { ...m, pending: false, failed: true } : m
+        )
+      );
+    };
+
     const handleTyping = (payload: ServerTypingPayload) => {
       if (payload.roomId !== activeRoomRef.current) return;
       setPartnerTyping(Boolean(payload.isTyping));
@@ -211,12 +374,15 @@ export function useRandomChat(enabled: boolean) {
     const handleEnded = (payload: ServerEndedPayload) => {
       if (activeRoomRef.current && payload.roomId !== activeRoomRef.current) return;
       stopTypingEmitter();
+      clearAllSendTimers();
+      clearResumeTimer();
       setPartnerTyping(false);
+      setPartnerReconnecting(false);
       setRoomId(null);
       setEndReason(payload.reason);
       setPhase("ended");
       setMessages((prev) => [
-        ...prev,
+        ...prev.map((m) => (m.pending ? { ...m, pending: false, failed: true } : m)),
         {
           id: `sys-ended-${payload.roomId}-${Date.now()}`,
           sender: "system",
@@ -228,18 +394,28 @@ export function useRandomChat(enabled: boolean) {
 
     socket.on("queue:waiting", handleWaiting);
     socket.on("chat:matched", handleMatched);
+    socket.on("chat:resumed", handleResumed);
+    socket.on("partner:reconnecting", handlePartnerReconnecting);
+    socket.on("partner:reconnected", handlePartnerReconnected);
+    socket.on("friend:status", handleFriendStatus);
     socket.on("chat:message", handleMessage);
+    socket.on("chat:message:failed", handleMessageFailed);
     socket.on("chat:typing", handleTyping);
     socket.on("chat:ended", handleEnded);
 
     return () => {
       socket.off("queue:waiting", handleWaiting);
       socket.off("chat:matched", handleMatched);
+      socket.off("chat:resumed", handleResumed);
+      socket.off("partner:reconnecting", handlePartnerReconnecting);
+      socket.off("partner:reconnected", handlePartnerReconnected);
+      socket.off("friend:status", handleFriendStatus);
       socket.off("chat:message", handleMessage);
+      socket.off("chat:message:failed", handleMessageFailed);
       socket.off("chat:typing", handleTyping);
       socket.off("chat:ended", handleEnded);
     };
-  }, [socket, stopTypingEmitter]);
+  }, [socket, stopTypingEmitter, clearSendTimer, clearAllSendTimers, clearResumeTimer]);
 
   const isOffline = status === "disconnected" || status === "banned";
   const effectivePhase: ChatPhase = isOffline && phase === "searching" ? "idle" : phase;
@@ -250,8 +426,10 @@ export function useRandomChat(enabled: boolean) {
       if (typingStopTimerRef.current) {
         clearTimeout(typingStopTimerRef.current);
       }
+      clearAllSendTimers();
+      clearResumeTimer();
     };
-  }, []);
+  }, [clearAllSendTimers, clearResumeTimer]);
 
   const sendMessage = useCallback(
     (rawText: string) => {
@@ -271,6 +449,18 @@ export function useRandomChat(enabled: boolean) {
 
       setMessages((prev) => [...prev, optimistic]);
       stopTypingEmitter();
+
+      // Layer 1 safety net: never leave a message stuck on "Sending…" forever
+      const timer = setTimeout(() => {
+        sendTimersRef.current.delete(tempId);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.tempId === tempId && m.pending ? { ...m, pending: false, failed: true } : m
+          )
+        );
+      }, SEND_TIMEOUT_MS);
+      sendTimersRef.current.set(tempId, timer);
+
       socket.emit("chat:message", { roomId: currentRoom, tempId, text });
     },
     [socket, phase, stopTypingEmitter]
@@ -307,9 +497,14 @@ export function useRandomChat(enabled: boolean) {
   const skipChat = useCallback(() => {
     if (!socket || !sessionReady) return;
     stopTypingEmitter();
+    clearAllSendTimers();
+    clearResumeTimer();
     const currentRoom = activeRoomRef.current;
     setMessages([]);
     setPartnerTyping(false);
+    setPartnerReconnecting(false);
+    setFriendState("none");
+    setFriendshipId(null);
     setEndReason(null);
     setRoomId(null);
     setPhase("searching");
@@ -319,7 +514,7 @@ export function useRandomChat(enabled: boolean) {
     } else {
       socket.emit("queue:join", { language: "any" });
     }
-  }, [socket, sessionReady, stopTypingEmitter]);
+  }, [socket, sessionReady, stopTypingEmitter, clearAllSendTimers, clearResumeTimer]);
 
   const stopChat = useCallback(() => {
     if (!socket) return;
@@ -345,6 +540,65 @@ export function useRandomChat(enabled: boolean) {
     setTimeout(() => setClearedNotice(false), 2000);
   }, []);
 
+  const requestFriend = useCallback(() => {
+    const currentRoom = activeRoomRef.current;
+    if (!socket || !currentRoom || phase !== "chatting") return;
+    if (friendState === "pending_me" || friendState === "mutual") return;
+    socket.emit("friend:request", { roomId: currentRoom });
+  }, [socket, phase, friendState]);
+
+  const renameCurrentFriend = useCallback(
+    async (rawAlias: string) => {
+      const alias = rawAlias.trim().slice(0, 32);
+      if (!alias || !friendshipId) return;
+
+      setPartnerAlias(alias);
+      await upsertConversation({
+        id: friendshipId,
+        type: "friend",
+        alias,
+        friendshipId,
+        updatedAt: Date.now(),
+      }).catch(() => {
+        // Non-fatal if IndexedDB is blocked
+      });
+    },
+    [friendshipId]
+  );
+
+  const blockStranger = useCallback(() => {
+    const currentRoom = activeRoomRef.current;
+    if (!socket || !currentRoom || phase !== "chatting") return;
+    stopTypingEmitter();
+    socket.emit("safety:block", { roomId: currentRoom });
+  }, [socket, phase, stopTypingEmitter]);
+
+  const reportStranger = useCallback(
+    (reason: string) => {
+      const currentRoom = activeRoomRef.current;
+      if (!socket || !currentRoom || phase !== "chatting") return;
+      const trimmed = reason.trim().slice(0, 300);
+      if (!trimmed) return;
+
+      const snapshotMessages = messages
+        .filter((m): m is ChatMessageItem & { sender: "me" | "stranger" } => m.sender !== "system")
+        .slice(-20)
+        .map((m) => ({
+          sender: m.sender,
+          text: m.text.slice(0, 1000),
+          sentAt: new Date(m.sentAt).toISOString(),
+        }));
+
+      stopTypingEmitter();
+      socket.emit("safety:report", {
+        roomId: currentRoom,
+        reason: trimmed,
+        snapshotMessages,
+      });
+    },
+    [socket, phase, messages, stopTypingEmitter]
+  );
+
   return {
     ...socketState,
     phase: effectivePhase,
@@ -352,6 +606,9 @@ export function useRandomChat(enabled: boolean) {
     partnerAlias,
     messages,
     partnerTyping: effectivePartnerTyping,
+    partnerReconnecting: isOffline ? false : partnerReconnecting,
+    friendState,
+    friendshipId,
     endReason,
     clearedNotice,
     startSearch,
@@ -360,5 +617,9 @@ export function useRandomChat(enabled: boolean) {
     skipChat,
     stopChat,
     clearHistory,
+    requestFriend,
+    renameCurrentFriend,
+    blockStranger,
+    reportStranger,
   };
 }

@@ -1,6 +1,12 @@
 "use client";
 
+import { useRef } from "react";
+import { MoreHorizontal } from "lucide-react";
 import type { ChatMessageItem } from "@/hooks/useRandomChat";
+import type { MessageMenuAnchor } from "./MessageActionMenu";
+
+const LONG_PRESS_MS = 450;
+const MOVE_CANCEL_PX = 10;
 
 function formatTime(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString([], {
@@ -9,10 +15,30 @@ function formatTime(epochMs: number): string {
   });
 }
 
-export function ChatBubble({ message }: { message: ChatMessageItem }) {
+interface ChatBubbleProps {
+  message: ChatMessageItem;
+  isFirstInGroup?: boolean;
+  isLastInGroup?: boolean;
+  isTimestampOpen: boolean;
+  onToggleTimestamp: (id: string) => void;
+  onOpenMenu: (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => void;
+}
+
+export function ChatBubble({
+  message,
+  isFirstInGroup = true,
+  isLastInGroup = true,
+  isTimestampOpen,
+  onToggleTimestamp,
+  onOpenMenu,
+}: ChatBubbleProps) {
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressedRef = useRef(false);
+
   if (message.sender === "system") {
     return (
-      <div className="my-3 flex justify-center">
+      <div className="whispr-msg-in my-3 flex justify-center">
         <span className="rounded-full bg-surface-muted px-3 py-1 text-xs text-muted-foreground">
           {message.text}
         </span>
@@ -21,28 +47,152 @@ export function ChatBubble({ message }: { message: ChatMessageItem }) {
   }
 
   const isMe = message.sender === "me";
+  const showDeliveryStatus = Boolean(message.failed || message.pending);
+  const showMeta = showDeliveryStatus || isTimestampOpen;
+
+  const bubbleRadius = isMe
+    ? `rounded-2xl ${!isFirstInGroup ? "rounded-tr-md" : ""} ${
+        isLastInGroup ? "rounded-br-sm" : "rounded-br-md"
+      }`
+    : `rounded-2xl ${!isFirstInGroup ? "rounded-tl-md" : ""} ${
+        isLastInGroup ? "rounded-bl-sm" : "rounded-bl-md"
+      }`;
+
+  function clearLongPress() {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchStartRef.current = null;
+  }
+
+  function handleTouchStart(event: React.TouchEvent<HTMLDivElement>) {
+    const touch = event.touches[0];
+    if (!touch) return;
+    longPressedRef.current = false;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressedRef.current = true;
+      longPressTimerRef.current = null;
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(10);
+      }
+      onOpenMenu(message, null);
+    }, LONG_PRESS_MS);
+  }
+
+  function handleTouchMove(event: React.TouchEvent<HTMLDivElement>) {
+    const start = touchStartRef.current;
+    const touch = event.touches[0];
+    if (!start || !touch) return;
+    if (
+      Math.abs(touch.clientX - start.x) > MOVE_CANCEL_PX ||
+      Math.abs(touch.clientY - start.y) > MOVE_CANCEL_PX
+    ) {
+      clearLongPress();
+    }
+  }
+
+  function handleClick() {
+    if (longPressedRef.current) {
+      longPressedRef.current = false;
+      return;
+    }
+    // Don't toggle timestamp when the user is selecting text on desktop
+    const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+    if (selection && selection.length > 0) return;
+
+    onToggleTimestamp(message.id);
+  }
+
+  function handleContextMenu(event: React.MouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    onOpenMenu(message, { x: event.clientX, y: event.clientY });
+  }
+
+  function handleMoreClick(event: React.MouseEvent<HTMLButtonElement>) {
+    event.stopPropagation();
+    const rect = event.currentTarget.getBoundingClientRect();
+    onOpenMenu(message, { x: rect.left, y: rect.bottom + 4 });
+  }
 
   return (
-    <div className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>
+    <div
+      className={`whispr-msg-in group flex flex-col ${isMe ? "items-end" : "items-start"} ${
+        isFirstInGroup ? "mt-2.5" : "mt-0.5"
+      }`}
+    >
       <div
-        className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words sm:max-w-[70%] ${
-          isMe
-            ? "rounded-br-sm bg-accent text-accent-foreground"
-            : "rounded-bl-sm border border-border bg-surface text-foreground"
-        } ${message.pending ? "opacity-75" : ""}`}
+        className={`flex max-w-full items-center gap-1.5 ${
+          isMe ? "flex-row" : "flex-row-reverse"
+        }`}
       >
-        {message.text}
+        {/* Subtle desktop hover action button */}
+        <button
+          type="button"
+          onClick={handleMoreClick}
+          aria-label="Message actions"
+          className="hidden size-6 shrink-0 scale-90 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-surface-muted hover:text-foreground focus-visible:scale-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover:scale-100 group-hover:opacity-100 active:scale-90 sm:inline-flex"
+        >
+          <MoreHorizontal className="size-3.5" aria-hidden="true" />
+        </button>
+
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={isTimestampOpen}
+          onClick={handleClick}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onToggleTimestamp(message.id);
+            }
+          }}
+          onContextMenu={handleContextMenu}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={clearLongPress}
+          onTouchCancel={clearLongPress}
+          style={{ WebkitTouchCallout: "none" }}
+          className={`max-w-[82vw] cursor-pointer px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words transition-[transform,opacity,filter,border-color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.985] select-text sm:max-w-[26rem] ${bubbleRadius} ${
+            isMe
+              ? "bg-accent text-accent-foreground hover:brightness-105"
+              : "border border-border bg-surface text-foreground hover:border-border/80 hover:bg-surface-muted/80"
+          } ${message.pending ? "opacity-75" : ""} ${
+            message.failed ? "opacity-55" : ""
+          } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-background`}
+        >
+          {message.text}
+        </div>
       </div>
-      <span className="mt-1 px-1 text-[11px] tabular-nums text-muted-foreground">
-        {message.pending ? "Sending…" : formatTime(message.sentAt)}
-      </span>
+
+      {/* Tap-to-reveal timestamp (delivery status always visible) */}
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          showMeta ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+        }`}
+      >
+        <div className="overflow-hidden">
+          <span
+            className={`block px-1 pt-0.5 text-[11px] tabular-nums text-muted-foreground transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              showMeta ? "translate-y-0" : "-translate-y-1"
+            }`}
+          >
+            {message.failed
+              ? "Not sent"
+              : message.pending
+                ? "Sending…"
+                : formatTime(message.sentAt)}
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
 
 export function TypingDots() {
   return (
-    <div className="flex items-start" aria-live="polite" aria-label="Stranger is typing">
+    <div className="whispr-msg-in mt-2.5 flex items-start" aria-live="polite" aria-label="Stranger is typing">
       <div className="inline-flex items-center gap-1 rounded-2xl rounded-bl-sm border border-border bg-surface px-3.5 py-3">
         <span className="whispr-typing-dot size-1.5 rounded-full bg-muted-foreground" />
         <span
