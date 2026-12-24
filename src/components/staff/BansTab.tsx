@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Ban, RefreshCw, ShieldCheck } from "lucide-react";
+import { Ban, Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { useInlineConfirm, useStaffResource } from "@/hooks/useStaffResource";
+import { CopyableDeviceId, formatRelativeTime } from "./StaffRowHelpers";
 
 interface BannedDeviceItem {
   id: string;
@@ -27,6 +28,7 @@ export function BansTab({
   refreshToken = 0,
   onMutated,
 }: BansTabProps) {
+  const [formOpen, setFormOpen] = useState(false);
   const [deviceId, setDeviceId] = useState("");
   const [reason, setReason] = useState("");
   const [durationHours, setDurationHours] = useState(24);
@@ -69,6 +71,7 @@ export function BansTab({
       }
       setDeviceId("");
       setReason("");
+      setFormOpen(false);
       reload();
       onMutated?.();
     } catch (err) {
@@ -119,108 +122,128 @@ export function BansTab({
     : bans;
 
   return (
-    <div className="space-y-5">
-      {/* Manual Ban Form */}
-      <form
-        onSubmit={handleManualBan}
-        className="grid gap-2.5 rounded-xl border border-border bg-background/60 p-4 sm:grid-cols-[1fr_1fr_auto_auto]"
-      >
-        <input
-          type="text"
-          required
-          value={deviceId}
-          onChange={(e) => setDeviceId(e.target.value)}
-          placeholder="Device ID"
-          aria-label="Device ID to ban"
-          className="h-9 rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
-        />
-        <input
-          type="text"
-          required
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          placeholder="Ban reason"
-          aria-label="Ban reason"
-          className="h-9 rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
-        />
-        <select
-          value={durationHours}
-          onChange={(e) => setDurationHours(Number(e.target.value))}
-          aria-label="Ban duration"
-          className="h-9 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
-        >
-          <option value={1}>1h</option>
-          <option value={24}>24h</option>
-          <option value={168}>7d</option>
-          <option value={720}>30d</option>
-          <option value={0}>Permanent</option>
-        </select>
-        <button
-          type="submit"
-          disabled={submitting}
-          className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-red-500 px-3.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
-        >
-          <Ban className="size-3.5" />
-          <span>{submitting ? "Banning…" : "Ban"}</span>
-        </button>
-      </form>
-
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-medium text-muted-foreground">
-          Active bans ({visibleBans.length})
+    <div className="space-y-4">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <p className="text-xs font-medium text-muted-foreground tabular-nums">
+          {visibleBans.length} active {visibleBans.length === 1 ? "ban" : "bans"}
         </p>
-        <button
-          type="button"
-          onClick={reload}
-          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground hover:bg-surface-muted hover:text-foreground"
-        >
-          <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>Refresh</span>
-        </button>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setFormOpen((prev) => !prev)}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-opacity hover:opacity-90"
+          >
+            {formOpen ? <X className="size-3.5" /> : <Plus className="size-3.5" />}
+            <span>{formOpen ? "Cancel" : "Manual ban"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={reload}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+          >
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
+
+      {/* Collapsible Manual Ban Form */}
+      {formOpen && (
+        <form
+          onSubmit={handleManualBan}
+          className="whispr-pop-in grid gap-2.5 rounded-xl bg-surface-muted/45 p-3.5 sm:grid-cols-[1fr_1fr_auto_auto]"
+        >
+          <input
+            type="text"
+            required
+            value={deviceId}
+            onChange={(e) => setDeviceId(e.target.value)}
+            placeholder="Device ID"
+            aria-label="Device ID to ban"
+            className="h-9 rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
+          />
+          <input
+            type="text"
+            required
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Ban reason"
+            aria-label="Ban reason"
+            className="h-9 rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
+          />
+          <select
+            value={durationHours}
+            onChange={(e) => setDurationHours(Number(e.target.value))}
+            aria-label="Ban duration"
+            className="h-9 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+          >
+            <option value={1}>1h</option>
+            <option value={24}>24h</option>
+            <option value={168}>7d</option>
+            <option value={720}>30d</option>
+            <option value={0}>Permanent</option>
+          </select>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-red-500 px-3.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+          >
+            <Ban className="size-3.5" />
+            <span>{submitting ? "Banning…" : "Ban"}</span>
+          </button>
+        </form>
+      )}
 
       {displayError && <p className="text-xs text-red-400">{displayError}</p>}
 
       {loading && bans.length === 0 ? (
-        <p className="py-8 text-center text-xs text-muted-foreground">Loading bans…</p>
+        <p className="py-10 text-center text-xs text-muted-foreground">Loading bans…</p>
       ) : visibleBans.length === 0 ? (
-        <p className="py-8 text-center text-xs text-muted-foreground">
+        <p className="py-10 text-center text-xs text-muted-foreground">
           {normalizedQuery ? `No bans match "${searchQuery}".` : "No active bans."}
         </p>
       ) : (
-        <div className="space-y-2">
+        <div className="divide-y divide-border border-t border-border">
           {visibleBans.map((ban) => {
             const busy = busyId === ban.id;
             const armed = confirm.isArmed(`unban:${ban.id}`);
             return (
               <div
                 key={ban.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/60 p-3.5"
+                className="flex flex-wrap items-center justify-between gap-3 py-3 transition-colors hover:bg-surface-muted/35"
               >
-                <div className="min-w-0">
-                  <p className="truncate font-mono text-xs font-semibold text-foreground">
-                    {ban.id}
-                  </p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <CopyableDeviceId id={ban.id} />
+                  <span className="truncate text-sm text-foreground">
                     {ban.banReason || "No reason specified"}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  </span>
+                  <span
+                    title={
+                      ban.banExpiresAt
+                        ? `Expires: ${new Date(ban.banExpiresAt).toLocaleString()}`
+                        : "Permanent ban"
+                    }
+                    className="text-[11px] tabular-nums text-muted-foreground"
+                  >
                     {ban.banExpiresAt
-                      ? `Expires: ${new Date(ban.banExpiresAt).toLocaleString()}`
+                      ? `Expires ${formatRelativeTime(ban.banExpiresAt)}`
                       : "Permanent"}
-                  </p>
+                  </span>
                 </div>
+
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleUnban(ban.id)}
-                  className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
                     armed
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-border text-foreground hover:bg-surface-muted"
+                      ? "bg-accent/15 text-accent ring-1 ring-accent/40"
+                      : "text-muted-foreground hover:bg-surface-muted hover:text-foreground"
                   }`}
                 >
-                  <ShieldCheck className="size-3.5 text-accent" />
+                  <ShieldCheck className={`size-3.5 ${armed ? "text-accent" : "opacity-75"}`} />
                   <span>{armed ? "Confirm unban?" : "Unban"}</span>
                 </button>
               </div>

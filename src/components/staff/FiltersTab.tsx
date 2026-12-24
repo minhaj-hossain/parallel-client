@@ -137,11 +137,11 @@ export function FiltersTab({
     : filters;
 
   return (
-    <div className="space-y-5">
-      {/* Add Rule Form */}
+    <div className="space-y-4">
+      {/* Slim Borderless Add Rule Bar */}
       <form
         onSubmit={handleAdd}
-        className="grid gap-2.5 rounded-xl border border-border bg-background/60 p-4 sm:grid-cols-[auto_1fr_auto_auto]"
+        className="grid gap-2 rounded-xl bg-surface-muted/45 p-3 sm:grid-cols-[auto_1fr_auto_auto]"
       >
         <select
           value={type}
@@ -149,9 +149,9 @@ export function FiltersTab({
           aria-label="Filter type"
           className="h-9 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
         >
-          <option value="WORD">WORD</option>
-          <option value="REGEX">REGEX</option>
-          <option value="LINK">LINK</option>
+          <option value="WORD">Word</option>
+          <option value="REGEX">Regex</option>
+          <option value="LINK">Link</option>
         </select>
         <input
           type="text"
@@ -169,8 +169,8 @@ export function FiltersTab({
           aria-label="Filter action"
           className="h-9 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
         >
-          <option value="MASK">MASK</option>
-          <option value="BLOCK">BLOCK</option>
+          <option value="MASK">Mask</option>
+          <option value="BLOCK">Block</option>
         </select>
         <button
           type="submit"
@@ -182,14 +182,14 @@ export function FiltersTab({
         </button>
       </form>
 
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-medium text-muted-foreground">
-          Custom rules ({visibleFilters.length}) — built-in URL &amp; BD phone masks are always active.
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <p className="text-xs text-muted-foreground">
+          {visibleFilters.length} custom {visibleFilters.length === 1 ? "rule" : "rules"} · built-in URL &amp; BD phone masks always on
         </p>
         <button
           type="button"
           onClick={reload}
-          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground hover:bg-surface-muted hover:text-foreground"
+          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
         >
           <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>Refresh</span>
@@ -199,63 +199,74 @@ export function FiltersTab({
       {displayError && <p className="text-xs text-red-400">{displayError}</p>}
 
       {loading && filters.length === 0 ? (
-        <p className="py-8 text-center text-xs text-muted-foreground">Loading rules…</p>
+        <p className="py-10 text-center text-xs text-muted-foreground">Loading rules…</p>
       ) : visibleFilters.length === 0 ? (
-        <p className="py-8 text-center text-xs text-muted-foreground">
+        <p className="py-10 text-center text-xs text-muted-foreground">
           {normalizedQuery ? `No filter rules match "${searchQuery}".` : "No filter rules yet."}
         </p>
       ) : (
-        <div className="space-y-2">
+        <div className="divide-y divide-border border-t border-border">
           {visibleFilters.map((rule) => {
             const busy = busyId === rule.id;
             const deleteArmed = confirm.isArmed(`delete:${rule.id}`);
             return (
               <div
                 key={rule.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/60 p-3.5"
+                className="flex flex-wrap items-center justify-between gap-3 py-3 transition-colors hover:bg-surface-muted/35"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-md bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-foreground">
-                      {rule.type}
-                    </span>
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <span
-                      className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                        rule.action === "BLOCK"
-                          ? "bg-red-500/15 text-red-400"
-                          : "bg-accent/15 text-accent"
+                      className={`truncate font-mono text-sm ${
+                        rule.enabled ? "text-foreground" : "text-muted-foreground line-through"
                       }`}
                     >
-                      {rule.action}
+                      {rule.pattern}
                     </span>
                   </div>
-                  <p className="mt-1.5 truncate font-mono text-xs text-foreground">
-                    {rule.pattern}
-                  </p>
+                  <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+                    <span>{rule.type}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className={`size-1.5 rounded-full ${
+                          rule.action === "BLOCK" ? "bg-red-400" : "bg-accent"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      {rule.action === "BLOCK" ? "Block" : "Mask"}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2.5">
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={rule.enabled}
+                    aria-label={rule.enabled ? "Disable filter rule" : "Enable filter rule"}
                     disabled={busy}
                     onClick={() => void handleToggle(rule)}
-                    className={`h-8 cursor-pointer rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
-                      rule.enabled
-                        ? "border-accent/40 bg-accent/10 text-accent"
-                        : "border-border text-muted-foreground hover:bg-surface-muted"
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-surface disabled:opacity-50 ${
+                      rule.enabled ? "bg-accent" : "bg-surface-muted ring-1 ring-border"
                     }`}
                   >
-                    {rule.enabled ? "Enabled" : "Disabled"}
+                    <span
+                      className={`inline-block size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+                        rule.enabled ? "translate-x-[18px]" : "translate-x-1"
+                      }`}
+                    />
                   </button>
+
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleDelete(rule.id)}
                     aria-label={deleteArmed ? "Confirm delete filter rule" : "Delete filter rule"}
-                    className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                    className={`inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-50 ${
                       deleteArmed
-                        ? "border-red-500 bg-red-500/15 text-red-400"
-                        : "border-border text-muted-foreground hover:bg-surface-muted hover:text-red-400"
+                        ? "bg-red-500/15 text-red-400 ring-1 ring-red-500/40"
+                        : "text-muted-foreground hover:bg-surface-muted hover:text-red-400"
                     }`}
                   >
                     <Trash2 className="size-3.5" />
