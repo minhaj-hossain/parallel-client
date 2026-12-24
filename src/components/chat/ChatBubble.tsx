@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import { MoreHorizontal } from "lucide-react";
 import type { ChatMessageItem } from "@/hooks/useRandomChat";
 import type { MessageMenuAnchor } from "./MessageActionMenu";
@@ -24,7 +24,23 @@ interface ChatBubbleProps {
   onOpenMenu: (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => void;
 }
 
-export function ChatBubble({
+function buildAnchor(el: HTMLElement, x: number, y: number): MessageMenuAnchor {
+  const rect = el.getBoundingClientRect();
+  return {
+    x,
+    y,
+    rect: {
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      right: rect.right,
+      width: rect.width,
+      height: rect.height,
+    },
+  };
+}
+
+export const ChatBubble = memo(function ChatBubble({
   message,
   isFirstInGroup = true,
   isLastInGroup = true,
@@ -32,6 +48,7 @@ export function ChatBubble({
   onToggleTimestamp,
   onOpenMenu,
 }: ChatBubbleProps) {
+  const bubbleRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressedRef = useRef(false);
@@ -73,14 +90,26 @@ export function ChatBubble({
     if (!touch) return;
     longPressedRef.current = false;
     touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    const startX = touch.clientX;
+    const startY = touch.clientY;
     longPressTimerRef.current = setTimeout(() => {
       longPressedRef.current = true;
       longPressTimerRef.current = null;
       if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
         navigator.vibrate(10);
       }
-      onOpenMenu(message, null);
+      const el = bubbleRef.current;
+      onOpenMenu(message, el ? buildAnchor(el, startX, startY) : { x: startX, y: startY });
     }, LONG_PRESS_MS);
+  }
+
+  function handleTouchEnd(event: React.TouchEvent<HTMLDivElement>) {
+    clearLongPress();
+    if (longPressedRef.current) {
+      // Prevent browser from synthesizing a click that immediately closes the pill
+      event.preventDefault();
+      longPressedRef.current = false;
+    }
   }
 
   function handleTouchMove(event: React.TouchEvent<HTMLDivElement>) {
@@ -109,13 +138,19 @@ export function ChatBubble({
 
   function handleContextMenu(event: React.MouseEvent<HTMLDivElement>) {
     event.preventDefault();
-    onOpenMenu(message, { x: event.clientX, y: event.clientY });
+    if (longPressedRef.current) return;
+    const el = bubbleRef.current;
+    onOpenMenu(
+      message,
+      el ? buildAnchor(el, event.clientX, event.clientY) : { x: event.clientX, y: event.clientY }
+    );
   }
 
   function handleMoreClick(event: React.MouseEvent<HTMLButtonElement>) {
     event.stopPropagation();
-    const rect = event.currentTarget.getBoundingClientRect();
-    onOpenMenu(message, { x: rect.left, y: rect.bottom + 4 });
+    const el = bubbleRef.current ?? event.currentTarget;
+    const rect = el.getBoundingClientRect();
+    onOpenMenu(message, buildAnchor(el, rect.left, rect.top));
   }
 
   return (
@@ -140,6 +175,8 @@ export function ChatBubble({
         </button>
 
         <div
+          ref={bubbleRef}
+          data-message-bubble="true"
           role="button"
           tabIndex={0}
           aria-expanded={isTimestampOpen}
@@ -153,7 +190,7 @@ export function ChatBubble({
           onContextMenu={handleContextMenu}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
-          onTouchEnd={clearLongPress}
+          onTouchEnd={handleTouchEnd}
           onTouchCancel={clearLongPress}
           style={{ WebkitTouchCallout: "none" }}
           className={`max-w-[82vw] cursor-pointer px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words transition-[transform,opacity,filter,border-color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.985] select-text sm:max-w-[26rem] ${bubbleRadius} ${
@@ -168,15 +205,15 @@ export function ChatBubble({
         </div>
       </div>
 
-      {/* Tap-to-reveal timestamp (delivery status always visible) */}
+      {/* Tap-to-reveal timestamp (delivery status & edited indicator always visible) */}
       <div
-        className={`grid transition-[grid-template-rows,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`grid transition-[grid-template-rows,opacity] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           showMeta ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
         }`}
       >
         <div className="overflow-hidden">
           <span
-            className={`block px-1 pt-0.5 text-[11px] tabular-nums text-muted-foreground transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`block px-1 pt-0.5 text-[11px] tabular-nums text-muted-foreground transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               showMeta ? "translate-y-0" : "-translate-y-1"
             }`}
           >
@@ -196,7 +233,7 @@ export function ChatBubble({
       </div>
     </div>
   );
-}
+});
 
 export function TypingDots() {
   return (

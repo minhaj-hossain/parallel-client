@@ -85,6 +85,21 @@ export default function FriendsPage() {
     setExpandedTimestampId((prev) => (prev === id ? null : id));
   }, []);
 
+  useEffect(() => {
+    if (!expandedTimestampId) return;
+
+    function handleOutsidePointerDown(event: PointerEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('[data-message-bubble="true"]')) return;
+      setExpandedTimestampId(null);
+    }
+
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
+    };
+  }, [expandedTimestampId]);
+
   const handleOpenMenu = useCallback(
     (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => {
       setMenuState({ message, anchor });
@@ -436,7 +451,7 @@ export default function FriendsPage() {
 
                       return (
                         <ChatBubble
-                          key={msg.id}
+                          key={msg.tempId ?? msg.id}
                           message={msg}
                           isFirstInGroup={isFirstInGroup}
                           isLastInGroup={isLastInGroup}

@@ -7,6 +7,14 @@ import type { ChatMessageItem } from "@/hooks/useRandomChat";
 export interface MessageMenuAnchor {
   x: number;
   y: number;
+  rect?: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    width: number;
+    height: number;
+  };
 }
 
 interface MessageActionMenuProps {
@@ -17,9 +25,11 @@ interface MessageActionMenuProps {
   onClose: () => void;
 }
 
-const POPOVER_WIDTH = 188;
-const POPOVER_HEIGHT = 104;
-const EXIT_MS = 180;
+const PILL_HEIGHT = 44;
+const PILL_GAP = 8;
+const VIEWPORT_PADDING = 12;
+const EXIT_MS = 160;
+const DISMISS_GUARD_MS = 350;
 
 export function MessageActionMenu({
   message,
@@ -31,6 +41,13 @@ export function MessageActionMenu({
   const [copied, setCopied] = useState(false);
   const [closing, setClosing] = useState(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openedAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (message) {
+      openedAtRef.current = performance.now();
+    }
+  }, [message]);
 
   const requestClose = useCallback(() => {
     if (closeTimerRef.current) return;
@@ -42,6 +59,18 @@ export function MessageActionMenu({
       onClose();
     }, EXIT_MS);
   }, [onClose]);
+
+  const handleBackdropDismiss = useCallback(
+    (event?: React.MouseEvent | React.PointerEvent) => {
+      // Ignore synthetic click / Android contextmenu fired by the opening long-press
+      if (performance.now() - openedAtRef.current < DISMISS_GUARD_MS) {
+        event?.preventDefault();
+        return;
+      }
+      requestClose();
+    },
+    [requestClose]
+  );
 
   useEffect(() => {
     return () => {
@@ -66,20 +95,51 @@ export function MessageActionMenu({
 
   if (!message) return null;
 
-  const isDesktopAnchored = anchor !== null;
-  let popoverStyle: React.CSSProperties | undefined;
+  const showEdit = Boolean(canEdit && onEdit);
+  const estimatedWidth = showEdit ? 172 : 96;
+  const isMe = message.sender === "me";
 
-  if (isDesktopAnchored && typeof window !== "undefined") {
-    const padding = 12;
+  let pillStyle: React.CSSProperties = {
+    left: "50%",
+    bottom: 96,
+    transform: "translateX(-50%)",
+  };
+
+  if (typeof window !== "undefined" && anchor) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let rawLeft: number;
+    let top: number;
+
+    if (anchor.rect) {
+      rawLeft = isMe
+        ? anchor.rect.right - estimatedWidth
+        : anchor.rect.left;
+      const aboveTop = anchor.rect.top - PILL_HEIGHT - PILL_GAP;
+      const belowTop = anchor.rect.bottom + PILL_GAP;
+      top =
+        aboveTop >= VIEWPORT_PADDING + 52
+          ? aboveTop
+          : Math.min(belowTop, vh - PILL_HEIGHT - VIEWPORT_PADDING);
+    } else {
+      rawLeft = anchor.x - estimatedWidth / 2;
+      const aboveTop = anchor.y - PILL_HEIGHT - PILL_GAP;
+      top =
+        aboveTop >= VIEWPORT_PADDING + 52
+          ? aboveTop
+          : Math.min(anchor.y + PILL_GAP, vh - PILL_HEIGHT - VIEWPORT_PADDING);
+    }
+
     const left = Math.min(
-      Math.max(padding, anchor.x),
-      window.innerWidth - POPOVER_WIDTH - padding
+      Math.max(VIEWPORT_PADDING, rawLeft),
+      Math.max(VIEWPORT_PADDING, vw - estimatedWidth - VIEWPORT_PADDING)
     );
-    const top = Math.min(
-      Math.max(padding, anchor.y),
-      window.innerHeight - POPOVER_HEIGHT - padding
-    );
-    popoverStyle = { left, top, width: POPOVER_WIDTH };
+
+    pillStyle = {
+      left,
+      top: Math.max(VIEWPORT_PADDING, top),
+    };
   }
 
   async function handleCopy() {
@@ -100,7 +160,7 @@ export function MessageActionMenu({
     setCopied(true);
     setTimeout(() => {
       requestClose();
-    }, 420);
+    }, 360);
   }
 
   function handleEditClick() {
@@ -110,127 +170,69 @@ export function MessageActionMenu({
     onEdit(target);
   }
 
-  const showEdit = Boolean(canEdit && onEdit);
-  const formattedTime = new Date(message.sentAt).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
   return (
     <div
       className="fixed inset-0 z-50"
       role="presentation"
-      onClick={requestClose}
+      onClick={handleBackdropDismiss}
       onContextMenu={(e) => {
         e.preventDefault();
-        requestClose();
+        handleBackdropDismiss(e);
       }}
     >
-      {/* Dimmed backdrop */}
+      {/* Subtle dimmed backdrop */}
       <div
-        className={`absolute inset-0 ${
-          isDesktopAnchored ? "bg-black/15" : "bg-black/50 backdrop-blur-[3px]"
-        } ${closing ? "whispr-backdrop-out" : "whispr-backdrop-in"}`}
+        className={`absolute inset-0 bg-black/25 backdrop-blur-[2px] ${
+          closing ? "whispr-backdrop-out" : "whispr-backdrop-in"
+        }`}
         aria-hidden="true"
       />
 
-      {isDesktopAnchored ? (
-        <div
-          role="menu"
-          aria-label="Message actions"
-          style={popoverStyle}
-          onClick={(e) => e.stopPropagation()}
-          className={`fixed overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-2xl ${
-            closing ? "whispr-pop-out" : "whispr-pop-in"
-          }`}
-        >
-          {showEdit && (
+      {/* Floating Action Pill */}
+      <div
+        role="menu"
+        aria-label="Message actions"
+        style={pillStyle}
+        onClick={(e) => e.stopPropagation()}
+        onContextMenu={(e) => e.preventDefault()}
+        className={`fixed inline-flex h-11 items-center gap-0.5 rounded-full border border-border bg-surface/95 px-1.5 shadow-2xl backdrop-blur-md ${
+          isMe ? "origin-bottom-right" : "origin-bottom-left"
+        } ${closing ? "whispr-pop-out" : "whispr-pop-in"}`}
+      >
+        {showEdit && (
+          <>
             <button
               type="button"
               role="menuitem"
               onClick={handleEditClick}
-              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-foreground transition-colors duration-150 hover:bg-surface-muted active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-surface-muted active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Pencil className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>Edit message</span>
+              <span>Edit</span>
             </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void handleCopy()}
-            className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-foreground transition-colors duration-150 hover:bg-surface-muted active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            {copied ? (
-              <>
-                <Check className="size-3.5 text-accent" aria-hidden="true" />
-                <span className="text-accent">Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                <span>Copy text</span>
-              </>
-            )}
-          </button>
-        </div>
-      ) : (
-        <div
-          role="menu"
-          aria-label="Message actions"
-          onClick={(e) => e.stopPropagation()}
-          className={`fixed inset-x-0 bottom-0 rounded-t-2xl border-t border-border bg-surface px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+1rem)] shadow-2xl ${
-            closing ? "whispr-sheet-out" : "whispr-sheet-in"
-          }`}
+            <span className="h-4 w-px bg-border" aria-hidden="true" />
+          </>
+        )}
+
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => void handleCopy()}
+          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-surface-muted active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-border" aria-hidden="true" />
-
-          <div className="mb-3 rounded-xl bg-surface-muted px-3 py-2">
-            <p className="line-clamp-2 text-xs text-foreground">{message.text}</p>
-            <p className="mt-1 text-[10px] tabular-nums text-muted-foreground">
-              {message.sender === "me" ? "You" : "Stranger"} · {formattedTime}
-            </p>
-          </div>
-
-          {showEdit && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={handleEditClick}
-              className="flex h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left text-sm font-medium text-foreground transition-all duration-150 hover:bg-surface-muted active:scale-[0.98] active:bg-surface-muted"
-            >
-              <Pencil className="size-4 text-muted-foreground" aria-hidden="true" />
-              <span>Edit message</span>
-            </button>
+          {copied ? (
+            <>
+              <Check className="size-3.5 text-accent" aria-hidden="true" />
+              <span className="text-accent">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Copy</span>
+            </>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void handleCopy()}
-            className="flex h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left text-sm font-medium text-foreground transition-all duration-150 hover:bg-surface-muted active:scale-[0.98] active:bg-surface-muted"
-          >
-            {copied ? (
-              <>
-                <Check className="size-4 text-accent" aria-hidden="true" />
-                <span className="text-accent">Copied to clipboard</span>
-              </>
-            ) : (
-              <>
-                <Copy className="size-4 text-muted-foreground" aria-hidden="true" />
-                <span>Copy text</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={requestClose}
-            className="mt-2 flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-border text-xs font-medium text-muted-foreground transition-all duration-150 hover:bg-surface-muted hover:text-foreground active:scale-[0.98]"
-          >
-            Cancel
-          </button>
-        </div>
-      )}
+        </button>
+      </div>
     </div>
   );
 }

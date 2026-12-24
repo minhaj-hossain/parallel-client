@@ -170,18 +170,32 @@ export default function ChatPage() {
 
   const handleToggleTimestamp = useCallback(
     (id: string) => {
-      const isOpening = expandedTimestampId !== id;
-      setExpandedTimestampId(isOpening ? id : null);
-      // If user toggles the last message while near bottom, gently glide down so the timestamp isn't clipped
-      if (isOpening && isNearBottomRef.current) {
-        const lastId = chat.messages[chat.messages.length - 1]?.id;
-        if (id === lastId) {
-          requestAnimationFrame(() => smoothScrollToBottom(260));
+      setExpandedTimestampId((prev) => {
+        const isOpening = prev !== id;
+        if (isOpening && isNearBottomRef.current) {
+          requestAnimationFrame(() => smoothScrollToBottom(240));
         }
-      }
+        return isOpening ? id : null;
+      });
     },
-    [expandedTimestampId, chat.messages, smoothScrollToBottom]
+    [smoothScrollToBottom]
   );
+
+  // Smoothly auto-hide expanded message timestamp when clicking/tapping anywhere else (Messenger-style)
+  useEffect(() => {
+    if (!expandedTimestampId) return;
+
+    function handleOutsidePointerDown(event: PointerEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('[data-message-bubble="true"]')) return;
+      setExpandedTimestampId(null);
+    }
+
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
+    };
+  }, [expandedTimestampId]);
 
   const handleOpenMenu = useCallback(
     (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => {
@@ -422,7 +436,7 @@ export default function ChatPage() {
 
                 return (
                   <ChatBubble
-                    key={msg.id}
+                    key={msg.tempId ?? msg.id}
                     message={msg}
                     isFirstInGroup={isFirstInGroup}
                     isLastInGroup={isLastInGroup}
