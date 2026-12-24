@@ -9,6 +9,7 @@ export interface LocalConversation {
   alias: string;
   friendshipId?: string;
   lastMessagePreview?: string;
+  disconnected?: boolean;
   updatedAt: number;
 }
 
@@ -123,6 +124,35 @@ export async function deleteConversation(id: string): Promise<void> {
   await tx.done;
 }
 
+export async function clearConversationMessages(id: string): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  const db = await getLocalDb();
+  const tx = db.transaction(["conversations", "messages"], "readwrite");
+
+  const msgIndex = tx.objectStore("messages").index("by-conversation");
+  let cursor = await msgIndex.openCursor(IDBKeyRange.only(id));
+  while (cursor) {
+    await cursor.delete();
+    cursor = await cursor.continue();
+  }
+
+  const convStore = tx.objectStore("conversations");
+  const existing = await convStore.get(id);
+  if (existing) {
+    await convStore.put({ ...existing, lastMessagePreview: undefined });
+  }
+
+  await tx.done;
+}
+
+export async function markConversationDisconnected(id: string): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  const db = await getLocalDb();
+  const existing = await db.get("conversations", id);
+  if (!existing) return;
+  await db.put("conversations", { ...existing, disconnected: true });
+}
+
 export async function saveMessage(
   message: LocalMessage,
   conversationMeta?: Pick<LocalConversation, "type" | "alias" | "friendshipId">
@@ -146,6 +176,7 @@ export async function saveMessage(
     alias: existing?.alias ?? conversationMeta?.alias ?? "Stranger",
     friendshipId: existing?.friendshipId ?? conversationMeta?.friendshipId,
     lastMessagePreview: preview,
+    disconnected: existing?.disconnected,
     updatedAt: Math.max(existing?.updatedAt ?? 0, message.sentAt),
   });
 

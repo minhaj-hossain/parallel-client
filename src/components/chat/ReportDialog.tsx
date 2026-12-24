@@ -14,9 +14,17 @@ interface ReportDialogProps {
   open: boolean;
   onClose: () => void;
   onSubmit: (reason: string) => void;
+  title?: string;
+  description?: string;
 }
 
-export function ReportDialog({ open, onClose, onSubmit }: ReportDialogProps) {
+export function ReportDialog({
+  open,
+  onClose,
+  onSubmit,
+  title = "Report stranger",
+  description = "Only the last 20 messages from this chat are sent to moderators for safety review.",
+}: ReportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [selectedReason, setSelectedReason] = useState<string>(REPORT_REASONS[0]);
   const [details, setDetails] = useState("");
@@ -64,10 +72,10 @@ export function ReportDialog({ open, onClose, onSubmit }: ReportDialogProps) {
     >
       <form onSubmit={handleSubmit}>
         <h2 id="report-dialog-title" className="text-base font-semibold tracking-[-0.01em]">
-          Report stranger
+          {title}
         </h2>
         <p id="report-dialog-desc" className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-          Only the last 20 messages from this chat are sent to moderators for safety review.
+          {description}
         </p>
 
         <div className="mt-4 space-y-1.5" role="radiogroup" aria-label="Report reason">

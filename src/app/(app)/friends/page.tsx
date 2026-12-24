@@ -5,11 +5,16 @@ import Link from "next/link";
 import {
   AlertTriangle,
   ArrowLeft,
+  Ban,
   Check,
+  Eraser,
+  Flag,
   MessageCircle,
+  MoreVertical,
   Pencil,
   SendHorizonal,
   Trash2,
+  UserMinus,
   Users,
   X,
 } from "lucide-react";
@@ -19,6 +24,7 @@ import {
   MessageActionMenu,
   type MessageMenuAnchor,
 } from "@/components/chat/MessageActionMenu";
+import { ReportDialog } from "@/components/chat/ReportDialog";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { useFriends } from "@/hooks/useFriends";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
@@ -53,10 +59,17 @@ export default function FriendsPage() {
   const [editingMessage, setEditingMessage] = useState<EditingMessageDraft | null>(null);
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<
+    "clear" | "unfriend" | "block" | "remove" | null
+  >(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const confirmDialogRef = useRef<HTMLDialogElement>(null);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const scrollbarTimersRef = useRef<WeakMap<HTMLElement, ReturnType<typeof setTimeout>>>(
     new WeakMap()
@@ -80,12 +93,15 @@ export default function FriendsPage() {
     ) ?? null;
 
   const activeFid = activeFriend ? (activeFriend.friendshipId ?? activeFriend.id) : null;
-  const isActiveOnline = activeFid
-    ? Boolean(friendsState.onlineByFriendship[activeFid])
-    : false;
-  const isActiveTyping = activeFid
-    ? Boolean(friendsState.typingByFriendship[activeFid])
-    : false;
+  const isActiveOnline =
+    activeFid && !activeFriend?.disconnected
+      ? Boolean(friendsState.onlineByFriendship[activeFid])
+      : false;
+  const isActiveTyping =
+    activeFid && !activeFriend?.disconnected
+      ? Boolean(friendsState.typingByFriendship[activeFid])
+      : false;
+  const isActiveDisconnected = Boolean(activeFriend?.disconnected);
 
   const latestIncomingId = (() => {
     for (let i = friendsState.messages.length - 1; i >= 0; i--) {
@@ -229,11 +245,74 @@ export default function FriendsPage() {
     setEditingAlias(false);
   }
 
-  function handleConfirmDelete() {
-    deleteDialogRef.current?.close();
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handlePointerDown(event: MouseEvent | TouchEvent) {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setMenuOpen(false);
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("touchstart", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("touchstart", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  function openConfirmDialog(action: "clear" | "unfriend" | "block" | "remove") {
+    setMenuOpen(false);
+    setActionError(null);
+    setConfirmAction(action);
+    confirmDialogRef.current?.showModal();
+  }
+
+  function handleConfirmAction() {
+    const action = confirmAction;
+    confirmDialogRef.current?.close();
+    setConfirmAction(null);
+    if (!activeFriend || !action) return;
+    const fid = activeFriend.friendshipId ?? activeFriend.id;
+
+    if (action === "clear") {
+      void friendsState.clearFriendChat(fid);
+      return;
+    }
+    if (action === "remove") {
+      void friendsState.removeDisconnectedFriend(fid);
+      return;
+    }
+    if (action === "unfriend") {
+      const ok = friendsState.unfriend(fid);
+      if (!ok) setActionError("You're offline. Reconnect to unfriend.");
+      return;
+    }
+    if (action === "block") {
+      const ok = friendsState.blockFriend(fid);
+      if (!ok) setActionError("You're offline. Reconnect to block this user.");
+    }
+  }
+
+  function handleSubmitFriendReport(reason: string) {
     if (!activeFriend) return;
     const fid = activeFriend.friendshipId ?? activeFriend.id;
-    void friendsState.deleteFriendChat(fid);
+    const ok = friendsState.reportFriend(fid, reason);
+    if (!ok) {
+      setActionError("You're offline. Reconnect to submit a report.");
+    }
   }
 
   const isMobileThreadOpen = activeFriend !== null;
@@ -300,17 +379,20 @@ export default function FriendsPage() {
         </div>
       </header>
 
-      {/* Inline warning banner */}
-      {friendsState.lastWarning && (
+      {/* Inline warning / action error banner */}
+      {(friendsState.lastWarning || actionError) && (
         <div className="mx-auto mt-2 w-full max-w-4xl px-4">
           <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-2">
               <AlertTriangle className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
-              {friendsState.lastWarning.message}
+              {actionError ?? friendsState.lastWarning?.message}
             </span>
             <button
               type="button"
-              onClick={friendsState.clearWarning}
+              onClick={() => {
+                setActionError(null);
+                friendsState.clearWarning();
+              }}
               className="cursor-pointer font-medium text-foreground hover:opacity-80"
             >
               Dismiss
@@ -485,16 +567,19 @@ export default function FriendsPage() {
                     <div className="min-w-0 leading-tight">
                       <p className="truncate text-sm font-semibold">{activeFriend.alias}</p>
                       <p
-                        className={`text-[11px] font-medium ${isActiveTyping || isActiveOnline
-                          ? "text-accent"
-                          : "text-muted-foreground"
-                          }`}
+                        className={`text-[11px] font-medium ${
+                          isActiveTyping || isActiveOnline
+                            ? "text-accent"
+                            : "text-muted-foreground"
+                        }`}
                       >
-                        {isActiveTyping
-                          ? "typing…"
-                          : isActiveOnline
-                            ? "Online"
-                            : "Offline"}
+                        {isActiveDisconnected
+                          ? "No longer friends"
+                          : isActiveTyping
+                            ? "typing…"
+                            : isActiveOnline
+                              ? "Online"
+                              : "Offline"}
                       </p>
                     </div>
                   )}
@@ -515,15 +600,84 @@ export default function FriendsPage() {
                       <Pencil className="size-3.5" aria-hidden="true" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => deleteDialogRef.current?.showModal()}
-                    aria-label="Delete local chat"
-                    title="Delete local chat"
-                    className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-red-400"
-                  >
-                    <Trash2 className="size-3.5" aria-hidden="true" />
-                  </button>
+                  <div ref={menuContainerRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setMenuOpen((prev) => !prev)}
+                      aria-label="Friend options"
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+                    >
+                      <MoreVertical className="size-4" aria-hidden="true" />
+                    </button>
+
+                    {menuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Friend options"
+                        className="whispr-pop-in absolute right-0 z-30 mt-2 w-48 origin-top-right overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-xl"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openConfirmDialog("clear")}
+                          className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-surface-muted"
+                        >
+                          <Eraser className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                          <span>Clear chat</span>
+                        </button>
+
+                        <div className="my-1 h-px bg-border" role="separator" />
+
+                        {isActiveDisconnected ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => openConfirmDialog("remove")}
+                            className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 transition-colors hover:bg-surface-muted"
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                            <span>Remove</span>
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => openConfirmDialog("unfriend")}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-surface-muted"
+                            >
+                              <UserMinus className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                              <span>Unfriend</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => openConfirmDialog("block")}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 transition-colors hover:bg-surface-muted"
+                            >
+                              <Ban className="size-3.5" aria-hidden="true" />
+                              <span>Block</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMenuOpen(false);
+                                setActionError(null);
+                                setReportOpen(true);
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 transition-colors hover:bg-surface-muted"
+                            >
+                              <Flag className="size-3.5" aria-hidden="true" />
+                              <span>Report</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -586,128 +740,184 @@ export default function FriendsPage() {
                 </div>
               </div>
 
-              {/* Composer */}
-              <div className="border-t border-border p-2.5">
-                {editingMessage && (
-                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface px-3 py-1.5 text-xs">
-                    <span className="inline-flex min-w-0 items-center gap-2 text-foreground">
-                      <Pencil className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
-                      <span className="truncate">
-                        <strong className="font-semibold text-accent">Editing:</strong>{" "}
-                        <span className="text-muted-foreground">{editingMessage.text}</span>
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCancelEdit}
-                      aria-label="Cancel editing"
-                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-
-                <div className="flex items-end gap-2 rounded-3xl border border-border bg-header p-1.5 pl-4">
-                  <textarea
-                    ref={textareaRef}
-                    rows={1}
-                    maxLength={MAX_LENGTH}
-                    value={text}
-                    disabled={!friendsState.sessionReady}
-                    onChange={(e) => {
-                      const el = e.target;
-                      setText(el.value);
-                      if (!editingMessage) {
-                        friendsState.setTyping(el.value.trim().length > 0);
-                      }
-                      const maxHeight =
-                        typeof window !== "undefined" && window.innerWidth >= 640 ? 148 : 120;
-                      el.style.height = "auto";
-                      if (el.scrollHeight > maxHeight) {
-                        el.style.height = `${maxHeight}px`;
-                        el.style.overflowY = "auto";
-                      } else {
-                        el.style.height = `${el.scrollHeight}px`;
-                        el.style.overflowY = "hidden";
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape" && editingMessage) {
-                        e.preventDefault();
-                        handleCancelEdit();
-                        return;
-                      }
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        submitMessage();
-                      }
-                    }}
-                    placeholder={
-                      editingMessage
-                        ? "Edit message…"
-                        : isActiveOnline
-                          ? `Message ${activeFriend.alias}…`
-                          : "Friend is offline (messages aren't queued on server)"
-                    }
-                    aria-label={editingMessage ? "Edit message" : "Message friend"}
-                    className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-base leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm"
-                  />
+              {/* Composer (or read-only disconnected banner) */}
+              {isActiveDisconnected ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface/60 px-4 py-3 text-xs">
+                  <span className="text-muted-foreground">
+                    You are no longer friends with{" "}
+                    <strong className="font-medium text-foreground">
+                      {activeFriend.alias}
+                    </strong>
+                    . Chat history is kept read-only on this device.
+                  </span>
                   <button
                     type="button"
-                    onClick={submitMessage}
-                    disabled={!friendsState.sessionReady || text.trim().length === 0}
-                    aria-label={editingMessage ? "Save edit" : "Send message"}
-                    className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                    onClick={() => openConfirmDialog("remove")}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20"
                   >
-                    {editingMessage ? (
-                      <Check className="size-4" strokeWidth={2.2} aria-hidden="true" />
-                    ) : (
-                      <SendHorizonal className="size-4" strokeWidth={2.2} aria-hidden="true" />
-                    )}
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                    <span>Remove</span>
                   </button>
                 </div>
-              </div>
+              ) : (
+                <div className="border-t border-border p-2.5">
+                  {editingMessage && (
+                    <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface px-3 py-1.5 text-xs">
+                      <span className="inline-flex min-w-0 items-center gap-2 text-foreground">
+                        <Pencil className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+                        <span className="truncate">
+                          <strong className="font-semibold text-accent">Editing:</strong>{" "}
+                          <span className="text-muted-foreground">{editingMessage.text}</span>
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCancelEdit}
+                        aria-label="Cancel editing"
+                        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex items-end gap-2 rounded-3xl border border-border bg-header p-1.5 pl-4">
+                    <textarea
+                      ref={textareaRef}
+                      rows={1}
+                      maxLength={MAX_LENGTH}
+                      value={text}
+                      disabled={!friendsState.sessionReady}
+                      onChange={(e) => {
+                        const el = e.target;
+                        setText(el.value);
+                        if (!editingMessage) {
+                          friendsState.setTyping(el.value.trim().length > 0);
+                        }
+                        const maxHeight =
+                          typeof window !== "undefined" && window.innerWidth >= 640 ? 148 : 120;
+                        el.style.height = "auto";
+                        if (el.scrollHeight > maxHeight) {
+                          el.style.height = `${maxHeight}px`;
+                          el.style.overflowY = "auto";
+                        } else {
+                          el.style.height = `${el.scrollHeight}px`;
+                          el.style.overflowY = "hidden";
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && editingMessage) {
+                          e.preventDefault();
+                          handleCancelEdit();
+                          return;
+                        }
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          submitMessage();
+                        }
+                      }}
+                      placeholder={
+                        editingMessage
+                          ? "Edit message…"
+                          : isActiveOnline
+                            ? `Message ${activeFriend.alias}…`
+                            : "Friend is offline (messages aren't queued on server)"
+                      }
+                      aria-label={editingMessage ? "Edit message" : "Message friend"}
+                      className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-base leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={submitMessage}
+                      disabled={!friendsState.sessionReady || text.trim().length === 0}
+                      aria-label={editingMessage ? "Save edit" : "Send message"}
+                      className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {editingMessage ? (
+                        <Check className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                      ) : (
+                        <SendHorizonal className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </section>
       </main>
 
-      {/* Delete Friend Chat Confirmation Dialog */}
+      {/* Parameterized Confirmation Dialog (Clear / Unfriend / Block / Remove) */}
       <dialog
-        ref={deleteDialogRef}
-        aria-labelledby="delete-friend-title"
+        ref={confirmDialogRef}
+        aria-labelledby="friend-action-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          confirmDialogRef.current?.close();
+          setConfirmAction(null);
+        }}
         onClick={(e) => {
-          if (e.target === deleteDialogRef.current) {
-            deleteDialogRef.current.close();
+          if (e.target === confirmDialogRef.current) {
+            confirmDialogRef.current.close();
+            setConfirmAction(null);
           }
         }}
         className="whispr-dialog m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-border bg-surface p-6 text-left text-foreground shadow-2xl"
       >
-        <h2 id="delete-friend-title" className="text-base font-semibold">
-          Remove local chat?
+        <h2 id="friend-action-title" className="text-base font-semibold">
+          {confirmAction === "clear"
+            ? "Clear chat history?"
+            : confirmAction === "unfriend"
+              ? `Unfriend ${activeFriend?.alias ?? "this friend"}?`
+              : confirmAction === "block"
+                ? `Block ${activeFriend?.alias ?? "this friend"}?`
+                : "Remove conversation?"}
         </h2>
         <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-          This removes {activeFriend?.alias ?? "this friend"} and their saved messages from this
-          browser only.
+          {confirmAction === "clear"
+            ? "Deletes saved messages from this browser only. You will stay friends and can keep chatting."
+            : confirmAction === "unfriend"
+              ? "Removes this friendship on both sides so they can no longer message you. Your saved chat will be removed from this browser."
+              : confirmAction === "block"
+                ? "Removes them as a friend and permanently prevents matching again. Your saved chat will be removed from this browser."
+                : `Removes ${activeFriend?.alias ?? "this conversation"} and saved messages from this browser permanently.`}
         </p>
         <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button
             type="button"
-            onClick={() => deleteDialogRef.current?.close()}
+            onClick={() => {
+              confirmDialogRef.current?.close();
+              setConfirmAction(null);
+            }}
             className="inline-flex h-9 cursor-pointer items-center justify-center rounded-md border border-border px-4 text-xs font-medium text-foreground hover:bg-surface-muted"
           >
             Cancel
           </button>
           <button
             type="button"
-            onClick={handleConfirmDelete}
-            className="inline-flex h-9 cursor-pointer items-center justify-center rounded-md bg-red-500 px-4 text-xs font-semibold text-white hover:opacity-90"
+            onClick={handleConfirmAction}
+            className={`inline-flex h-9 cursor-pointer items-center justify-center rounded-md px-4 text-xs font-semibold text-white hover:opacity-90 ${
+              confirmAction === "clear" ? "bg-accent text-accent-foreground" : "bg-red-500"
+            }`}
           >
-            Remove
+            {confirmAction === "clear"
+              ? "Clear chat"
+              : confirmAction === "unfriend"
+                ? "Unfriend"
+                : confirmAction === "block"
+                  ? "Block"
+                  : "Remove"}
           </button>
         </div>
       </dialog>
+
+      <ReportDialog
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        onSubmit={handleSubmitFriendReport}
+        title={`Report ${activeFriend?.alias ?? "friend"}`}
+        description="Up to 20 recent messages are sent to moderators for safety review. This also unfriends and blocks the user."
+      />
 
       <MessageActionMenu
         message={menuState?.message ?? null}

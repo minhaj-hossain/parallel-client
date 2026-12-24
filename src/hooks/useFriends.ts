@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  clearConversationMessages,
   deleteConversation,
   getMessages,
   listConversations,
+  markConversationDisconnected,
   markOutgoingMessagesSeen,
   saveMessage,
   updateLocalMessage,
@@ -52,6 +54,11 @@ interface ServerFriendSeenPayload {
 interface ServerFriendTypingPayload {
   friendshipId: string;
   isTyping: boolean;
+}
+
+interface ServerFriendRemovedPayload {
+  friendshipId: string;
+  removedBy: "you" | "other";
 }
 
 const SEND_TIMEOUT_MS = 5000;
@@ -160,10 +167,11 @@ export function useFriends() {
     };
   }, []);
 
-  // Emit authorized presence check for loaded friends
+  // Emit authorized presence check for loaded friends (skip already-disconnected friends)
   const requestPresence = useCallback(() => {
     if (!socket || !sessionReady) return;
     const ids = friendsRef.current
+      .filter((f) => !f.disconnected)
       .map((f) => f.friendshipId ?? f.id)
       .filter(Boolean);
     if (ids.length === 0) return;
@@ -426,12 +434,58 @@ export function useFriends() {
       }
     };
 
+    const handleFriendRemoved = (payload: ServerFriendRemovedPayload) => {
+      const fid = payload?.friendshipId;
+      if (!fid) return;
+
+      setOnlineByFriendship((prev) => {
+        if (!(fid in prev)) return prev;
+        const next = { ...prev };
+        delete next[fid];
+        return next;
+      });
+      setTypingByFriendship((prev) => {
+        if (!prev[fid]) return prev;
+        const next = { ...prev };
+        delete next[fid];
+        return next;
+      });
+      setUnreadByFriendship((prev) => {
+        if (!prev[fid]) return prev;
+        const next = { ...prev };
+        delete next[fid];
+        return next;
+      });
+
+      if (payload.removedBy === "you") {
+        void deleteConversation(fid).catch(() => {
+          // Non-fatal if IndexedDB is blocked
+        });
+        setFriends((prev) => prev.filter((f) => (f.friendshipId ?? f.id) !== fid));
+        if (activeFriendIdRef.current === fid) {
+          setActiveFriendId(null);
+          setMessages([]);
+        }
+      } else {
+        // Keep the other person's local history read-only instead of silently deleting it
+        void markConversationDisconnected(fid).catch(() => {
+          // Non-fatal if IndexedDB is blocked
+        });
+        setFriends((prev) =>
+          prev.map((f) =>
+            (f.friendshipId ?? f.id) === fid ? { ...f, disconnected: true } : f
+          )
+        );
+      }
+    };
+
     socket.on("friend:presence", handlePresence);
     socket.on("friend:message", handleFriendMessage);
     socket.on("friend:message:failed", handleFriendMessageFailed);
     socket.on("friend:message:edited", handleFriendMessageEdited);
     socket.on("friend:seen", handleFriendSeen);
     socket.on("friend:typing", handleFriendTyping);
+    socket.on("friend:removed", handleFriendRemoved);
 
     return () => {
       socket.off("friend:presence", handlePresence);
@@ -440,6 +494,7 @@ export function useFriends() {
       socket.off("friend:message:edited", handleFriendMessageEdited);
       socket.off("friend:seen", handleFriendSeen);
       socket.off("friend:typing", handleFriendTyping);
+      socket.off("friend:removed", handleFriendRemoved);
     };
   }, [socket, clearSendTimer]);
 
@@ -548,7 +603,21 @@ export function useFriends() {
     );
   }, []);
 
-  const deleteFriendChat = useCallback(async (friendshipId: string) => {
+  const clearFriendChat = useCallback(async (friendshipId: string) => {
+    await clearConversationMessages(friendshipId);
+    setFriends((prev) =>
+      prev.map((f) =>
+        (f.friendshipId ?? f.id) === friendshipId
+          ? { ...f, lastMessagePreview: undefined }
+          : f
+      )
+    );
+    if (activeFriendIdRef.current === friendshipId) {
+      setMessages([]);
+    }
+  }, []);
+
+  const removeDisconnectedFriend = useCallback(async (friendshipId: string) => {
     await deleteConversation(friendshipId);
     setFriends((prev) => prev.filter((f) => (f.friendshipId ?? f.id) !== friendshipId));
     if (activeFriendIdRef.current === friendshipId) {
@@ -556,6 +625,37 @@ export function useFriends() {
       setMessages([]);
     }
   }, []);
+
+  const unfriend = useCallback(
+    (friendshipId: string): boolean => {
+      if (!socket || !sessionReady || !friendshipId) return false;
+      stopTypingEmitter(friendshipId);
+      socket.emit("friend:unfriend", { friendshipId });
+      return true;
+    },
+    [socket, sessionReady, stopTypingEmitter]
+  );
+
+  const blockFriend = useCallback(
+    (friendshipId: string): boolean => {
+      if (!socket || !sessionReady || !friendshipId) return false;
+      stopTypingEmitter(friendshipId);
+      socket.emit("friend:block", { friendshipId });
+      return true;
+    },
+    [socket, sessionReady, stopTypingEmitter]
+  );
+
+  const reportFriend = useCallback(
+    (friendshipId: string, reason: string): boolean => {
+      const trimmed = reason.trim().slice(0, 300);
+      if (!socket || !sessionReady || !friendshipId || !trimmed) return false;
+      stopTypingEmitter(friendshipId);
+      socket.emit("friend:report", { friendshipId, reason: trimmed });
+      return true;
+    },
+    [socket, sessionReady, stopTypingEmitter]
+  );
 
   return {
     ...socketState,
@@ -573,7 +673,11 @@ export function useFriends() {
     markSeenUpTo,
     setTyping,
     renameFriend,
-    deleteFriendChat,
+    clearFriendChat,
+    removeDisconnectedFriend,
+    unfriend,
+    blockFriend,
+    reportFriend,
     requestPresence,
   };
 }

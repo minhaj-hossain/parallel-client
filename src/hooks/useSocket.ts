@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
-import { getConversation, saveMessage } from "@/lib/db-local";
+import {
+  deleteConversation,
+  getConversation,
+  markConversationDisconnected,
+  saveMessage,
+} from "@/lib/db-local";
 import { getOrCreateDeviceSecret, setCachedDeviceId } from "@/lib/identity";
 import { siteConfig } from "@/lib/siteConfig";
 
@@ -251,6 +256,28 @@ export function useSocket({
         });
       })();
     });
+
+    instance.on(
+      "friend:removed",
+      (payload: { friendshipId?: string; removedBy?: "you" | "other" }) => {
+        if (!payload?.friendshipId) return;
+        const fid = payload.friendshipId;
+        if (payload.removedBy === "you") {
+          void deleteConversation(fid).catch(() => {});
+        } else {
+          void markConversationDisconnected(fid).catch(() => {});
+        }
+        setIncomingFriendNotice((prev) => {
+          if (!prev || !(fid in prev.unreadByFriend)) return prev;
+          const nextMap = { ...prev.unreadByFriend };
+          delete nextMap[fid];
+          const unreadCount = Object.values(nextMap).reduce((sum, n) => sum + n, 0);
+          const senderCount = Object.keys(nextMap).length;
+          if (senderCount === 0) return null;
+          return { ...prev, unreadCount, senderCount, unreadByFriend: nextMap };
+        });
+      }
+    );
 
     instance.on("disconnect", (reason) => {
       setSessionReady(false);
