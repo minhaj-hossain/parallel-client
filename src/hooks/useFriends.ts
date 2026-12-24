@@ -9,8 +9,8 @@ import {
   upsertConversation,
   type LocalConversation,
 } from "@/lib/db-local";
+import { useChatSession } from "@/components/providers/ChatSessionProvider";
 import type { ChatMessageItem } from "./useRandomChat";
-import { useSocket } from "./useSocket";
 
 interface ServerFriendMessagePayload {
   friendshipId: string;
@@ -34,7 +34,7 @@ interface ServerFriendPresencePayload {
 }
 
 const SEND_TIMEOUT_MS = 5000;
-const PRESENCE_POLL_MS = 15_000;
+const PRESENCE_POLL_MS = 60_000;
 
 function makeTempId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -44,8 +44,13 @@ function makeTempId(): string {
 }
 
 export function useFriends() {
-  const socketState = useSocket({ enabled: true });
+  const session = useChatSession();
+  const { activateFriends, socketState } = session;
   const { socket, sessionReady } = socketState;
+
+  useEffect(() => {
+    activateFriends();
+  }, [activateFriends]);
 
   const [friends, setFriends] = useState<LocalConversation[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -351,6 +356,7 @@ export function useFriends() {
 
   return {
     ...socketState,
+    activeRandomChat: session.phase === "chatting",
     friends,
     loaded,
     activeFriendId,

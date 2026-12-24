@@ -186,8 +186,12 @@ export default function FriendsPage() {
               href="/chat"
               className="hidden h-8 items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-[11px] font-medium text-foreground transition-colors hover:bg-surface-muted sm:inline-flex"
             >
-              <MessageCircle className="size-3.5 text-accent" aria-hidden="true" />
-              <span>Random Chat</span>
+              {friendsState.activeRandomChat ? (
+                <span className="whispr-pulse size-1.5 rounded-full bg-accent" aria-hidden="true" />
+              ) : (
+                <MessageCircle className="size-3.5 text-accent" aria-hidden="true" />
+              )}
+              <span>{friendsState.activeRandomChat ? "Back to chat" : "Random Chat"}</span>
             </Link>
             <ThemeToggle />
           </div>
