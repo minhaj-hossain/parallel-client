@@ -13,7 +13,8 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { ChatBubble } from "@/components/chat/ChatBubble";
+import { ChatBubble, TypingDots } from "@/components/chat/ChatBubble";
+import type { EditingMessageDraft } from "@/components/chat/ChatComposer";
 import {
   MessageActionMenu,
   type MessageMenuAnchor,
@@ -21,9 +22,13 @@ import {
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { useFriends } from "@/hooks/useFriends";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
-import type { ChatMessageItem } from "@/hooks/useRandomChat";
+import {
+  MESSAGE_EDIT_WINDOW_MS,
+  type ChatMessageItem,
+} from "@/hooks/useRandomChat";
 
 const GROUP_WINDOW_MS = 60_000;
+const NEAR_BOTTOM_PX = 120;
 const MAX_LENGTH = 1000;
 
 function formatRelative(epochMs: number): string {
@@ -43,13 +48,16 @@ export default function FriendsPage() {
   const [menuState, setMenuState] = useState<{
     message: ChatMessageItem;
     anchor: MessageMenuAnchor | null;
+    openedAt: number;
   } | null>(null);
+  const [editingMessage, setEditingMessage] = useState<EditingMessageDraft | null>(null);
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState("");
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const isNearBottomRef = useRef(true);
   const scrollbarTimersRef = useRef<WeakMap<HTMLElement, ReturnType<typeof setTimeout>>>(
     new WeakMap()
   );
@@ -71,15 +79,60 @@ export default function FriendsPage() {
       (f) => (f.friendshipId ?? f.id) === friendsState.activeFriendId
     ) ?? null;
 
-  const isActiveOnline = activeFriend
-    ? Boolean(friendsState.onlineByFriendship[activeFriend.friendshipId ?? activeFriend.id])
+  const activeFid = activeFriend ? (activeFriend.friendshipId ?? activeFriend.id) : null;
+  const isActiveOnline = activeFid
+    ? Boolean(friendsState.onlineByFriendship[activeFid])
     : false;
+  const isActiveTyping = activeFid
+    ? Boolean(friendsState.typingByFriendship[activeFid])
+    : false;
+
+  const latestIncomingId = (() => {
+    for (let i = friendsState.messages.length - 1; i >= 0; i--) {
+      const m = friendsState.messages[i];
+      if (m && m.sender === "stranger" && !m.pending) return m.id;
+    }
+    return null;
+  })();
+
+  const lastOutgoingId = (() => {
+    for (let i = friendsState.messages.length - 1; i >= 0; i--) {
+      const m = friendsState.messages[i];
+      if (m && m.sender === "me") return m.id;
+    }
+    return null;
+  })();
+
+  const { activeFriendId, sessionReady, markSeenUpTo } = friendsState;
+
+  const flushSeen = useCallback(() => {
+    if (!latestIncomingId || !activeFriendId || !sessionReady) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (!isNearBottomRef.current) return;
+    markSeenUpTo(latestIncomingId);
+  }, [latestIncomingId, activeFriendId, sessionReady, markSeenUpTo]);
+
+  useEffect(() => {
+    flushSeen();
+  }, [flushSeen]);
+
+  useEffect(() => {
+    if (!activeFid) return;
+    const onVisible = () => flushSeen();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [activeFid, flushSeen]);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [friendsState.messages.length, friendsState.activeFriendId]);
+    isNearBottomRef.current = true;
+  }, [friendsState.messages.length, friendsState.activeFriendId, isActiveTyping]);
 
   const handleToggleTimestamp = useCallback((id: string) => {
     setExpandedTimestampId((prev) => (prev === id ? null : id));
@@ -102,14 +155,64 @@ export default function FriendsPage() {
 
   const handleOpenMenu = useCallback(
     (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => {
-      setMenuState({ message, anchor });
+      setMenuState({ message, anchor, openedAt: Date.now() });
     },
     []
+  );
+
+  const handleStartEdit = useCallback((message: ChatMessageItem) => {
+    setEditingMessage({ id: message.id, text: message.text });
+    setText(message.text);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const maxHeight =
+        typeof window !== "undefined" && window.innerWidth >= 640 ? 148 : 120;
+      el.style.height = "auto";
+      if (el.scrollHeight > maxHeight) {
+        el.style.height = `${maxHeight}px`;
+        el.style.overflowY = "auto";
+      } else {
+        el.style.height = `${el.scrollHeight}px`;
+        el.style.overflowY = "hidden";
+      }
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingMessage(null);
+    setText("");
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.overflowY = "hidden";
+    }
+  }, []);
+
+  const isMenuMessageEditable = Boolean(
+    menuState?.message &&
+    friendsState.sessionReady &&
+    menuState.message.sender === "me" &&
+    !menuState.message.pending &&
+    !menuState.message.failed &&
+    !menuState.message.undelivered &&
+    menuState.openedAt - menuState.message.sentAt <= MESSAGE_EDIT_WINDOW_MS
   );
 
   function submitMessage() {
     const trimmed = text.trim();
     if (!trimmed || !activeFriend || !friendsState.sessionReady) return;
+
+    if (editingMessage) {
+      if (trimmed !== editingMessage.text.trim()) {
+        friendsState.editMessage(editingMessage.id, trimmed);
+      }
+      handleCancelEdit();
+      textareaRef.current?.focus();
+      return;
+    }
+
     friendsState.sendMessage(trimmed);
     setText("");
     if (textareaRef.current) {
@@ -164,9 +267,8 @@ export default function FriendsPage() {
             <Link
               href="/chat"
               aria-label="Back to random chat"
-              className={`inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-all hover:bg-surface-muted hover:text-foreground active:scale-90 ${
-                isMobileThreadOpen ? "hidden sm:inline-flex" : "inline-flex"
-              }`}
+              className={`inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-all hover:bg-surface-muted hover:text-foreground active:scale-90 ${isMobileThreadOpen ? "hidden sm:inline-flex" : "inline-flex"
+                }`}
             >
               <ArrowLeft className="size-4" aria-hidden="true" />
             </Link>
@@ -221,9 +323,8 @@ export default function FriendsPage() {
       <main className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 gap-3 px-3 py-3 sm:px-6 sm:py-4">
         {/* Friend List Sidebar */}
         <aside
-          className={`flex min-h-0 w-full flex-col overflow-hidden rounded-2xl border border-border bg-surface/60 sm:w-72 sm:shrink-0 ${
-            isMobileThreadOpen ? "hidden sm:flex" : "flex"
-          }`}
+          className={`flex min-h-0 w-full flex-col overflow-hidden rounded-2xl border border-border bg-surface/60 sm:w-72 sm:shrink-0 ${isMobileThreadOpen ? "hidden sm:flex" : "flex"
+            }`}
         >
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <span className="text-xs font-semibold text-foreground">
@@ -259,6 +360,7 @@ export default function FriendsPage() {
               {friendsState.friends.map((friend) => {
                 const fid = friend.friendshipId ?? friend.id;
                 const online = Boolean(friendsState.onlineByFriendship[fid]);
+                const typing = Boolean(friendsState.typingByFriendship[fid]);
                 const unreadCount = friendsState.unreadByFriendship[fid] ?? 0;
                 const selected = fid === friendsState.activeFriendId;
                 return (
@@ -267,20 +369,19 @@ export default function FriendsPage() {
                       type="button"
                       onClick={() => {
                         setEditingAlias(false);
+                        handleCancelEdit();
                         void friendsState.selectFriend(fid);
                       }}
-                      className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                        selected
-                          ? "bg-accent/12 text-foreground"
-                          : "hover:bg-surface-muted text-foreground"
-                      }`}
+                      className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${selected
+                        ? "bg-accent/12 text-foreground"
+                        : "hover:bg-surface-muted text-foreground"
+                        }`}
                     >
                       <div className="relative flex size-9 shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-semibold">
                         <span>{friend.alias.charAt(0).toUpperCase()}</span>
                         <span
-                          className={`absolute right-0 bottom-0 size-2.5 rounded-full ring-2 ring-surface ${
-                            online ? "bg-accent" : "bg-muted-foreground/45"
-                          }`}
+                          className={`absolute right-0 bottom-0 size-2.5 rounded-full ring-2 ring-surface ${online ? "bg-accent" : "bg-muted-foreground/45"
+                            }`}
                           aria-hidden="true"
                         />
                       </div>
@@ -293,13 +394,16 @@ export default function FriendsPage() {
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           <p
-                            className={`truncate text-[11px] ${
-                              unreadCount > 0
+                            className={`truncate text-[11px] ${typing
+                              ? "font-medium text-accent"
+                              : unreadCount > 0
                                 ? "font-medium text-foreground"
                                 : "text-muted-foreground"
-                            }`}
+                              }`}
                           >
-                            {friend.lastMessagePreview || (online ? "Online now" : "Offline")}
+                            {typing
+                              ? "typing…"
+                              : friend.lastMessagePreview || (online ? "Online now" : "Offline")}
                           </p>
                           {unreadCount > 0 && (
                             <span
@@ -321,9 +425,8 @@ export default function FriendsPage() {
 
         {/* Active Friend Thread */}
         <section
-          className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface/40 ${
-            isMobileThreadOpen ? "flex" : "hidden sm:flex"
-          }`}
+          className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface/40 ${isMobileThreadOpen ? "flex" : "hidden sm:flex"
+            }`}
         >
           {!activeFriend ? (
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
@@ -340,9 +443,8 @@ export default function FriendsPage() {
                   <div className="relative flex size-8 shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-semibold">
                     <span>{activeFriend.alias.charAt(0).toUpperCase()}</span>
                     <span
-                      className={`absolute right-0 bottom-0 size-2 rounded-full ring-2 ring-surface ${
-                        isActiveOnline ? "bg-accent" : "bg-muted-foreground/45"
-                      }`}
+                      className={`absolute right-0 bottom-0 size-2 rounded-full ring-2 ring-surface ${isActiveOnline ? "bg-accent" : "bg-muted-foreground/45"
+                        }`}
                       aria-hidden="true"
                     />
                   </div>
@@ -383,11 +485,16 @@ export default function FriendsPage() {
                     <div className="min-w-0 leading-tight">
                       <p className="truncate text-sm font-semibold">{activeFriend.alias}</p>
                       <p
-                        className={`text-[11px] font-medium ${
-                          isActiveOnline ? "text-accent" : "text-muted-foreground"
-                        }`}
+                        className={`text-[11px] font-medium ${isActiveTyping || isActiveOnline
+                          ? "text-accent"
+                          : "text-muted-foreground"
+                          }`}
                       >
-                        {isActiveOnline ? "Online" : "Offline"}
+                        {isActiveTyping
+                          ? "typing…"
+                          : isActiveOnline
+                            ? "Online"
+                            : "Offline"}
                       </p>
                     </div>
                   )}
@@ -423,54 +530,84 @@ export default function FriendsPage() {
               {/* Messages */}
               <div
                 ref={scrollContainerRef}
-                onScroll={(e) => flashScrollbar(e.currentTarget)}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  flashScrollbar(el);
+                  const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  isNearBottomRef.current = dist < NEAR_BOTTOM_PX;
+                  if (isNearBottomRef.current) flushSeen();
+                }}
                 className="whispr-scroll flex flex-1 flex-col overflow-y-auto px-4 py-4"
               >
                 <div className="flex flex-1 flex-col justify-end">
-                  {friendsState.messages.length === 0 ? (
+                  {friendsState.messages.length === 0 && !isActiveTyping ? (
                     <div className="my-auto py-8 text-center text-xs text-muted-foreground">
                       No messages saved yet. Say hi to {activeFriend.alias}!
                     </div>
                   ) : (
-                    friendsState.messages.map((msg, idx) => {
-                      const prev = idx > 0 ? friendsState.messages[idx - 1] : null;
-                      const next =
-                        idx < friendsState.messages.length - 1
-                          ? friendsState.messages[idx + 1]
-                          : null;
+                    <>
+                      {friendsState.messages.map((msg, idx) => {
+                        const prev = idx > 0 ? friendsState.messages[idx - 1] : null;
+                        const next =
+                          idx < friendsState.messages.length - 1
+                            ? friendsState.messages[idx + 1]
+                            : null;
 
-                      const isFirstInGroup =
-                        !prev ||
-                        prev.sender === "system" ||
-                        msg.sender === "system" ||
-                        prev.sender !== msg.sender ||
-                        Math.abs(msg.sentAt - prev.sentAt) > GROUP_WINDOW_MS;
+                        const isFirstInGroup =
+                          !prev ||
+                          prev.sender === "system" ||
+                          msg.sender === "system" ||
+                          prev.sender !== msg.sender ||
+                          Math.abs(msg.sentAt - prev.sentAt) > GROUP_WINDOW_MS;
 
-                      const isLastInGroup =
-                        !next ||
-                        next.sender === "system" ||
-                        msg.sender === "system" ||
-                        next.sender !== msg.sender ||
-                        Math.abs(next.sentAt - msg.sentAt) > GROUP_WINDOW_MS;
+                        const isLastInGroup =
+                          !next ||
+                          next.sender === "system" ||
+                          msg.sender === "system" ||
+                          next.sender !== msg.sender ||
+                          Math.abs(next.sentAt - msg.sentAt) > GROUP_WINDOW_MS;
 
-                      return (
-                        <ChatBubble
-                          key={msg.tempId ?? msg.id}
-                          message={msg}
-                          isFirstInGroup={isFirstInGroup}
-                          isLastInGroup={isLastInGroup}
-                          isTimestampOpen={expandedTimestampId === msg.id}
-                          onToggleTimestamp={handleToggleTimestamp}
-                          onOpenMenu={handleOpenMenu}
-                        />
-                      );
-                    })
+                        return (
+                          <ChatBubble
+                            key={msg.tempId ?? msg.id}
+                            message={msg}
+                            isFirstInGroup={isFirstInGroup}
+                            isLastInGroup={isLastInGroup}
+                            isLastOutgoing={msg.id === lastOutgoingId}
+                            isTimestampOpen={expandedTimestampId === msg.id}
+                            onToggleTimestamp={handleToggleTimestamp}
+                            onOpenMenu={handleOpenMenu}
+                          />
+                        );
+                      })}
+                      {isActiveTyping && <TypingDots />}
+                    </>
                   )}
                 </div>
               </div>
 
               {/* Composer */}
               <div className="border-t border-border p-2.5">
+                {editingMessage && (
+                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface px-3 py-1.5 text-xs">
+                    <span className="inline-flex min-w-0 items-center gap-2 text-foreground">
+                      <Pencil className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+                      <span className="truncate">
+                        <strong className="font-semibold text-accent">Editing:</strong>{" "}
+                        <span className="text-muted-foreground">{editingMessage.text}</span>
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelEdit}
+                      aria-label="Cancel editing"
+                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex items-end gap-2 rounded-3xl border border-border bg-header p-1.5 pl-4">
                   <textarea
                     ref={textareaRef}
@@ -481,6 +618,9 @@ export default function FriendsPage() {
                     onChange={(e) => {
                       const el = e.target;
                       setText(el.value);
+                      if (!editingMessage) {
+                        friendsState.setTyping(el.value.trim().length > 0);
+                      }
                       const maxHeight =
                         typeof window !== "undefined" && window.innerWidth >= 640 ? 148 : 120;
                       el.style.height = "auto";
@@ -493,27 +633,38 @@ export default function FriendsPage() {
                       }
                     }}
                     onKeyDown={(e) => {
+                      if (e.key === "Escape" && editingMessage) {
+                        e.preventDefault();
+                        handleCancelEdit();
+                        return;
+                      }
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         submitMessage();
                       }
                     }}
                     placeholder={
-                      isActiveOnline
-                        ? `Message ${activeFriend.alias}…`
-                        : "Friend is offline (messages aren't queued on server)"
+                      editingMessage
+                        ? "Edit message…"
+                        : isActiveOnline
+                          ? `Message ${activeFriend.alias}…`
+                          : "Friend is offline (messages aren't queued on server)"
                     }
-                    aria-label="Message friend"
+                    aria-label={editingMessage ? "Edit message" : "Message friend"}
                     className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-base leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm"
                   />
                   <button
                     type="button"
                     onClick={submitMessage}
                     disabled={!friendsState.sessionReady || text.trim().length === 0}
-                    aria-label="Send message"
+                    aria-label={editingMessage ? "Save edit" : "Send message"}
                     className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <SendHorizonal className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                    {editingMessage ? (
+                      <Check className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                    ) : (
+                      <SendHorizonal className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                    )}
                   </button>
                 </div>
               </div>
@@ -561,6 +712,8 @@ export default function FriendsPage() {
       <MessageActionMenu
         message={menuState?.message ?? null}
         anchor={menuState?.anchor ?? null}
+        canEdit={isMenuMessageEditable}
+        onEdit={handleStartEdit}
         onClose={() => setMenuState(null)}
       />
     </div>

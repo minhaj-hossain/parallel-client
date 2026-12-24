@@ -5,7 +5,9 @@ import {
   deleteConversation,
   getMessages,
   listConversations,
+  markOutgoingMessagesSeen,
   saveMessage,
+  updateLocalMessage,
   upsertConversation,
   type LocalConversation,
 } from "@/lib/db-local";
@@ -33,8 +35,30 @@ interface ServerFriendPresencePayload {
   online: Record<string, boolean>;
 }
 
+interface ServerFriendMessageEditedPayload {
+  friendshipId: string;
+  messageId: string;
+  text: string;
+  editedAt: string;
+  filtered?: boolean;
+}
+
+interface ServerFriendSeenPayload {
+  friendshipId: string;
+  messageId: string;
+  seenAt: string;
+}
+
+interface ServerFriendTypingPayload {
+  friendshipId: string;
+  isTyping: boolean;
+}
+
 const SEND_TIMEOUT_MS = 5000;
 const PRESENCE_POLL_MS = 60_000;
+const TYPING_STOP_DELAY_MS = 2000;
+const TYPING_THROTTLE_MS = 1500;
+const TYPING_HIDE_DEBOUNCE_MS = 150;
 
 function makeTempId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -58,10 +82,17 @@ export function useFriends() {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [onlineByFriendship, setOnlineByFriendship] = useState<Record<string, boolean>>({});
   const [unreadByFriendship, setUnreadByFriendship] = useState<Record<string, number>>({});
+  const [typingByFriendship, setTypingByFriendship] = useState<Record<string, boolean>>({});
 
   const activeFriendIdRef = useRef<string | null>(null);
   const friendsRef = useRef<LocalConversation[]>([]);
   const sendTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingEmitRef = useRef<number>(0);
+  const lastEmittedSeenByFriendRef = useRef<Map<string, string>>(new Map());
+  const partnerTypingHideTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  );
 
   useEffect(() => {
     activeFriendIdRef.current = activeFriendId;
@@ -87,8 +118,29 @@ export function useFriends() {
     sendTimersRef.current.clear();
   }, []);
 
+  const stopTypingEmitter = useCallback(
+    (explicitFriendshipId?: string | null) => {
+      if (typingStopTimerRef.current) {
+        clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
+      const targetFid = explicitFriendshipId ?? activeFriendIdRef.current;
+      if (socket && targetFid && lastTypingEmitRef.current > 0) {
+        socket.emit("friend:typing", { friendshipId: targetFid, isTyping: false });
+      }
+      lastTypingEmitRef.current = 0;
+    },
+    [socket]
+  );
+
   useEffect(() => {
-    return clearAllSendTimers;
+    const hideTimers = partnerTypingHideTimersRef.current;
+    return () => {
+      clearAllSendTimers();
+      if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
+      for (const timer of hideTimers.values()) clearTimeout(timer);
+      hideTimers.clear();
+    };
   }, [clearAllSendTimers]);
 
   // Initial load of mutual friends from IndexedDB
@@ -126,35 +178,43 @@ export function useFriends() {
   }, [sessionReady, socket, friends.length, requestPresence]);
 
   // Load local messages when switching active friend
-  const selectFriend = useCallback(async (friendshipId: string | null) => {
-    setActiveFriendId(friendshipId);
-    if (!friendshipId) {
-      setMessages([]);
-      return;
-    }
+  const selectFriend = useCallback(
+    async (friendshipId: string | null) => {
+      if (activeFriendIdRef.current && activeFriendIdRef.current !== friendshipId) {
+        stopTypingEmitter(activeFriendIdRef.current);
+      }
+      setActiveFriendId(friendshipId);
+      if (!friendshipId) {
+        setMessages([]);
+        return;
+      }
 
-    setUnreadByFriendship((prev) => {
-      if (!prev[friendshipId]) return prev;
-      const next = { ...prev };
-      delete next[friendshipId];
-      return next;
-    });
+      setUnreadByFriendship((prev) => {
+        if (!prev[friendshipId]) return prev;
+        const next = { ...prev };
+        delete next[friendshipId];
+        return next;
+      });
 
-    try {
-      const localItems = await getMessages(friendshipId);
-      setMessages(
-        localItems.map((m) => ({
-          id: m.id,
-          sender: m.sender,
-          text: m.text,
-          sentAt: m.sentAt,
-          filtered: m.filtered,
-        }))
-      );
-    } catch {
-      setMessages([]);
-    }
-  }, []);
+      try {
+        const localItems = await getMessages(friendshipId);
+        setMessages(
+          localItems.map((m) => ({
+            id: m.id,
+            sender: m.sender,
+            text: m.text,
+            sentAt: m.sentAt,
+            editedAt: m.editedAt,
+            seenAt: m.seenAt,
+            filtered: m.filtered,
+          }))
+        );
+      } catch {
+        setMessages([]);
+      }
+    },
+    [stopTypingEmitter]
+  );
 
   // Listen to real-time friend events
   useEffect(() => {
@@ -260,6 +320,15 @@ export function useFriends() {
       });
 
       if (payload.sender === "friend") {
+        const hideTimer = partnerTypingHideTimersRef.current.get(payload.friendshipId);
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          partnerTypingHideTimersRef.current.delete(payload.friendshipId);
+        }
+        setTypingByFriendship((prev) => {
+          if (!prev[payload.friendshipId]) return prev;
+          return { ...prev, [payload.friendshipId]: false };
+        });
         setOnlineByFriendship((prev) => ({
           ...prev,
           [payload.friendshipId]: true,
@@ -277,14 +346,100 @@ export function useFriends() {
       );
     };
 
+    const handleFriendMessageEdited = (payload: ServerFriendMessageEditedPayload) => {
+      const editedAtMs = Date.parse(payload.editedAt) || Date.now();
+      if (activeFriendIdRef.current === payload.friendshipId) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === payload.messageId
+              ? {
+                  ...m,
+                  text: payload.text,
+                  editedAt: editedAtMs,
+                  ...(payload.filtered ? { filtered: true } : {}),
+                }
+              : m
+          )
+        );
+      }
+      updateLocalMessage(payload.messageId, {
+        text: payload.text,
+        editedAt: editedAtMs,
+        filtered: payload.filtered,
+      }).catch(() => {
+        // Non-fatal if IndexedDB is blocked
+      });
+    };
+
+    const handleFriendSeen = (payload: ServerFriendSeenPayload) => {
+      const seenAtMs = Date.parse(payload.seenAt) || Date.now();
+      if (activeFriendIdRef.current === payload.friendshipId) {
+        const updatedIds: string[] = [];
+        setMessages((prev) => {
+          const targetIndex = prev.findIndex((m) => m.id === payload.messageId);
+          if (targetIndex === -1) return prev;
+          let changed = false;
+          const next = prev.map((m, idx) => {
+            if (idx <= targetIndex && m.sender === "me" && !m.seenAt) {
+              changed = true;
+              updatedIds.push(m.id);
+              return { ...m, seenAt: seenAtMs };
+            }
+            return m;
+          });
+          return changed ? next : prev;
+        });
+        if (updatedIds.length > 0) {
+          void markOutgoingMessagesSeen(payload.friendshipId, updatedIds, seenAtMs).catch(() => {
+            // Non-fatal if IndexedDB is blocked
+          });
+        }
+      } else {
+        void markOutgoingMessagesSeen(payload.friendshipId, [payload.messageId], seenAtMs).catch(
+          () => {
+            // Non-fatal if IndexedDB is blocked
+          }
+        );
+      }
+    };
+
+    const handleFriendTyping = (payload: ServerFriendTypingPayload) => {
+      const existingTimer = partnerTypingHideTimersRef.current.get(payload.friendshipId);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        partnerTypingHideTimersRef.current.delete(payload.friendshipId);
+      }
+      if (payload.isTyping) {
+        setTypingByFriendship((prev) => ({
+          ...prev,
+          [payload.friendshipId]: true,
+        }));
+      } else {
+        const timer = setTimeout(() => {
+          partnerTypingHideTimersRef.current.delete(payload.friendshipId);
+          setTypingByFriendship((prev) => ({
+            ...prev,
+            [payload.friendshipId]: false,
+          }));
+        }, TYPING_HIDE_DEBOUNCE_MS);
+        partnerTypingHideTimersRef.current.set(payload.friendshipId, timer);
+      }
+    };
+
     socket.on("friend:presence", handlePresence);
     socket.on("friend:message", handleFriendMessage);
     socket.on("friend:message:failed", handleFriendMessageFailed);
+    socket.on("friend:message:edited", handleFriendMessageEdited);
+    socket.on("friend:seen", handleFriendSeen);
+    socket.on("friend:typing", handleFriendTyping);
 
     return () => {
       socket.off("friend:presence", handlePresence);
       socket.off("friend:message", handleFriendMessage);
       socket.off("friend:message:failed", handleFriendMessageFailed);
+      socket.off("friend:message:edited", handleFriendMessageEdited);
+      socket.off("friend:seen", handleFriendSeen);
+      socket.off("friend:typing", handleFriendTyping);
     };
   }, [socket, clearSendTimer]);
 
@@ -305,6 +460,7 @@ export function useFriends() {
       };
 
       setMessages((prev) => [...prev, optimistic]);
+      stopTypingEmitter(fid);
 
       const timer = setTimeout(() => {
         sendTimersRef.current.delete(tempId);
@@ -320,7 +476,54 @@ export function useFriends() {
 
       socket.emit("friend:message", { friendshipId: fid, tempId, text });
     },
+    [socket, sessionReady, stopTypingEmitter]
+  );
+
+  const editMessage = useCallback(
+    (messageId: string, rawText: string) => {
+      const text = rawText.trim().slice(0, 1000);
+      const fid = activeFriendIdRef.current;
+      if (!text || !messageId || !fid || !socket || !sessionReady) return;
+      socket.emit("friend:message:edit", { friendshipId: fid, messageId, text });
+    },
     [socket, sessionReady]
+  );
+
+  const markSeenUpTo = useCallback(
+    (messageId: string) => {
+      const fid = activeFriendIdRef.current;
+      if (!messageId || !fid || !socket || !sessionReady) return;
+      if (lastEmittedSeenByFriendRef.current.get(fid) === messageId) return;
+      lastEmittedSeenByFriendRef.current.set(fid, messageId);
+      socket.emit("friend:seen", { friendshipId: fid, messageId });
+    },
+    [socket, sessionReady]
+  );
+
+  const setTyping = useCallback(
+    (isTyping: boolean) => {
+      const fid = activeFriendIdRef.current;
+      if (!socket || !sessionReady || !fid) return;
+
+      if (!isTyping) {
+        stopTypingEmitter(fid);
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastTypingEmitRef.current > TYPING_THROTTLE_MS) {
+        lastTypingEmitRef.current = now;
+        socket.emit("friend:typing", { friendshipId: fid, isTyping: true });
+      }
+
+      if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = setTimeout(() => {
+        socket.emit("friend:typing", { friendshipId: fid, isTyping: false });
+        lastTypingEmitRef.current = 0;
+        typingStopTimerRef.current = null;
+      }, TYPING_STOP_DELAY_MS);
+    },
+    [socket, sessionReady, stopTypingEmitter]
   );
 
   const renameFriend = useCallback(async (friendshipId: string, rawAlias: string) => {
@@ -363,8 +566,12 @@ export function useFriends() {
     messages,
     onlineByFriendship,
     unreadByFriendship,
+    typingByFriendship,
     selectFriend,
     sendMessage,
+    editMessage,
+    markSeenUpTo,
+    setTyping,
     renameFriend,
     deleteFriendChat,
     requestPresence,
