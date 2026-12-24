@@ -1,10 +1,17 @@
 import { StartChatButton } from "@/components/chat/AgeGateDialog";
 import { Footer } from "@/components/layout/Footer";
 import { Header } from "@/components/layout/Header";
+import {
+  JsonLd,
+  whisprFaqJsonLd,
+  whisprWebsiteJsonLd,
+} from "@/components/seo/JsonLd";
 
 export default function HomePage() {
   return (
     <div className="flex min-h-dvh flex-col">
+      <JsonLd data={whisprWebsiteJsonLd} />
+      <JsonLd data={whisprFaqJsonLd} />
       <Header />
 
       <main className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
