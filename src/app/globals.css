@@ -215,6 +215,7 @@ dialog.whispr-dialog[open] {
 
 /* Gentle scroll feel with sleek auto-hiding scrollbar (visible only while scrolling) */
 .whispr-scroll {
+  overflow-anchor: none;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scroll-padding-bottom: 16px;

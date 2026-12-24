@@ -86,7 +86,7 @@ export default function ChatPage() {
   }, []);
 
   const smoothScrollToBottom = useCallback(
-    (duration = 280) => {
+    (forceSmooth = false) => {
       const el = scrollContainerRef.current;
       if (!el) return;
 
@@ -97,33 +97,21 @@ export default function ChatPage() {
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
       const targetTop = el.scrollHeight - el.clientHeight;
-      const startTop = el.scrollTop;
-      const distance = targetTop - startTop;
+      const distance = targetTop - el.scrollTop;
 
-      if (Math.abs(distance) < 2) return;
+      if (distance <= 1) return;
 
-      if (prefersReduced || duration <= 0) {
+      // Instant scroll for small live updates avoids multi-frame rAF jitter with incoming bubbles;
+      // use native compositor smooth scrolling only when explicitly requested or jumping far.
+      if (prefersReduced || (!forceSmooth && distance < 140)) {
         el.scrollTop = targetTop;
         return;
       }
 
-      const startTime = performance.now();
-      const step = (now: number) => {
-        const elapsed = now - startTime;
-        const progress = Math.min(elapsed / duration, 1);
-        // Ease-out cubic: silky start, soft landing
-        const eased = 1 - Math.pow(1 - progress, 3);
-        const liveTarget = el.scrollHeight - el.clientHeight;
-        el.scrollTop = startTop + (liveTarget - startTop) * eased;
-
-        if (progress < 1) {
-          scrollRafRef.current = requestAnimationFrame(step);
-        } else {
-          scrollRafRef.current = null;
-        }
-      };
-
-      scrollRafRef.current = requestAnimationFrame(step);
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      });
     },
     [cancelAutoScroll]
   );
@@ -137,6 +125,44 @@ export default function ChatPage() {
     };
   }, [cancelAutoScroll]);
 
+  const latestIncomingId = (() => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const m = chat.messages[i];
+      if (m && m.sender === "stranger" && !m.pending) return m.id;
+    }
+    return null;
+  })();
+
+  const lastOutgoingId = (() => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const m = chat.messages[i];
+      if (m && m.sender === "me") return m.id;
+    }
+    return null;
+  })();
+
+  const flushSeen = useCallback(() => {
+    if (!latestIncomingId || chat.phase !== "chatting") return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (!isNearBottomRef.current) return;
+    chat.markSeenUpTo(latestIncomingId);
+  }, [latestIncomingId, chat]);
+
+  useEffect(() => {
+    flushSeen();
+  }, [flushSeen]);
+
+  useEffect(() => {
+    if (chat.phase !== "chatting") return;
+    const onVisible = () => flushSeen();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [chat.phase, flushSeen]);
+
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -147,25 +173,27 @@ export default function ChatPage() {
     setShowScrollButton(!nearBottom);
     if (nearBottom) {
       setSeenCount(chat.messages.length);
+      flushSeen();
     }
-  }, [chat.messages.length, flashScrollbar]);
+  }, [chat.messages.length, flashScrollbar, flushSeen]);
 
   const scrollToBottom = useCallback(() => {
     isNearBottomRef.current = true;
     setShowScrollButton(false);
     setSeenCount(chat.messages.length);
-    smoothScrollToBottom(320);
-  }, [chat.messages.length, smoothScrollToBottom]);
+    smoothScrollToBottom(true);
+    flushSeen();
+  }, [chat.messages.length, smoothScrollToBottom, flushSeen]);
 
   useEffect(() => {
     if (isNearBottomRef.current) {
-      smoothScrollToBottom(260);
+      smoothScrollToBottom(false);
     }
   }, [chat.messages.length, chat.partnerTyping, smoothScrollToBottom]);
 
   useEffect(() => {
     isNearBottomRef.current = true;
-    smoothScrollToBottom(220);
+    smoothScrollToBottom(false);
   }, [chat.phase, smoothScrollToBottom]);
 
   const handleToggleTimestamp = useCallback(
@@ -173,7 +201,7 @@ export default function ChatPage() {
       setExpandedTimestampId((prev) => {
         const isOpening = prev !== id;
         if (isOpening && isNearBottomRef.current) {
-          requestAnimationFrame(() => smoothScrollToBottom(240));
+          requestAnimationFrame(() => smoothScrollToBottom(false));
         }
         return isOpening ? id : null;
       });
@@ -440,6 +468,7 @@ export default function ChatPage() {
                     message={msg}
                     isFirstInGroup={isFirstInGroup}
                     isLastInGroup={isLastInGroup}
+                    isLastOutgoing={msg.id === lastOutgoingId}
                     isTimestampOpen={expandedTimestampId === msg.id}
                     onToggleTimestamp={handleToggleTimestamp}
                     onOpenMenu={handleOpenMenu}

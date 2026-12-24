@@ -19,6 +19,7 @@ export interface LocalMessage {
   text: string;
   sentAt: number;
   editedAt?: number;
+  seenAt?: number;
   filtered?: boolean;
 }
 
@@ -183,6 +184,23 @@ export async function updateLocalMessage(
     editedAt: patch.editedAt,
     ...(patch.filtered !== undefined ? { filtered: patch.filtered } : {}),
   });
+}
+
+export async function markOutgoingMessagesSeen(
+  conversationId: string,
+  messageIds: string[],
+  seenAt: number
+): Promise<void> {
+  if (!isIndexedDBAvailable() || messageIds.length === 0) return;
+  const db = await getLocalDb();
+  const tx = db.transaction("messages", "readwrite");
+  for (const id of messageIds) {
+    const existing = await tx.store.get(id);
+    if (existing && existing.conversationId === conversationId && !existing.seenAt) {
+      await tx.store.put({ ...existing, seenAt });
+    }
+  }
+  await tx.done;
 }
 
 export async function clearAllLocalChats(): Promise<void> {

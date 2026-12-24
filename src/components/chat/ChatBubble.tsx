@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useRef } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { Check, CheckCheck, MoreHorizontal } from "lucide-react";
 import type { ChatMessageItem } from "@/hooks/useRandomChat";
 import type { MessageMenuAnchor } from "./MessageActionMenu";
 
@@ -19,6 +19,7 @@ interface ChatBubbleProps {
   message: ChatMessageItem;
   isFirstInGroup?: boolean;
   isLastInGroup?: boolean;
+  isLastOutgoing?: boolean;
   isTimestampOpen: boolean;
   onToggleTimestamp: (id: string) => void;
   onOpenMenu: (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => void;
@@ -44,6 +45,7 @@ export const ChatBubble = memo(function ChatBubble({
   message,
   isFirstInGroup = true,
   isLastInGroup = true,
+  isLastOutgoing = false,
   isTimestampOpen,
   onToggleTimestamp,
   onOpenMenu,
@@ -67,7 +69,9 @@ export const ChatBubble = memo(function ChatBubble({
   const showDeliveryStatus = Boolean(
     message.failed || message.pending || message.undelivered
   );
-  const showMeta = showDeliveryStatus || Boolean(message.editedAt) || isTimestampOpen;
+  const showReceiptStatus = Boolean(isMe && isLastOutgoing && !showDeliveryStatus);
+  const showMeta =
+    showDeliveryStatus || showReceiptStatus || Boolean(message.editedAt) || isTimestampOpen;
 
   const bubbleRadius = isMe
     ? `rounded-2xl ${!isFirstInGroup ? "rounded-tr-md" : ""} ${
@@ -213,21 +217,41 @@ export const ChatBubble = memo(function ChatBubble({
       >
         <div className="overflow-hidden">
           <span
-            className={`block px-1 pt-0.5 text-[11px] tabular-nums text-muted-foreground transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`inline-flex items-center gap-1 px-1 pt-0.5 text-[11px] tabular-nums text-muted-foreground transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               showMeta ? "translate-y-0" : "-translate-y-1"
             }`}
           >
-            {message.failed
-              ? "Not sent"
-              : message.undelivered
-                ? "Offline — not delivered"
-                : message.pending
-                  ? "Sending…"
-                  : message.editedAt
-                    ? isTimestampOpen
-                      ? `${formatTime(message.sentAt)} · edited`
-                      : "edited"
-                    : formatTime(message.sentAt)}
+            {message.failed ? (
+              "Not sent"
+            ) : message.undelivered ? (
+              "Offline — not delivered"
+            ) : message.pending ? (
+              "Sending…"
+            ) : showReceiptStatus ? (
+              <>
+                {isTimestampOpen && <span>{formatTime(message.sentAt)} ·</span>}
+                {message.seenAt ? (
+                  <>
+                    <CheckCheck className="size-3.5 text-accent" aria-hidden="true" />
+                    <span className="text-accent/90">Seen</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="size-3 text-muted-foreground" aria-hidden="true" />
+                    <span>Sent</span>
+                  </>
+                )}
+                {message.editedAt && <span>· edited</span>}
+              </>
+            ) : message.editedAt ? (
+              isTimestampOpen ? (
+                `${formatTime(message.sentAt)} · edited`
+              ) : (
+                "edited"
+              )
+            ) : (
+              formatTime(message.sentAt)
+            )}
           </span>
         </div>
       </div>

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   clearAllLocalChats,
+  markOutgoingMessagesSeen,
   saveMessage,
   updateLocalMessage,
   upsertConversation,
@@ -22,6 +23,7 @@ export interface ChatMessageItem {
   text: string;
   sentAt: number;
   editedAt?: number;
+  seenAt?: number;
   pending?: boolean;
   failed?: boolean;
   undelivered?: boolean;
@@ -62,6 +64,12 @@ interface ServerMessageEditedPayload {
   filtered?: boolean;
 }
 
+interface ServerSeenPayload {
+  roomId: string;
+  messageId: string;
+  seenAt: string;
+}
+
 interface ServerMessageFailedPayload {
   roomId: string;
   tempId: string;
@@ -87,6 +95,7 @@ interface ServerResumeResultPayload {
 
 const TYPING_STOP_DELAY_MS = 2000;
 const TYPING_THROTTLE_MS = 1500;
+const TYPING_HIDE_DEBOUNCE_MS = 150;
 const SEND_TIMEOUT_MS = 5000;
 const RESUME_WAIT_MS = 5000;
 
@@ -137,6 +146,8 @@ export function useRandomChat(enabled: boolean) {
   const sendTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const resumeCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hadConnectedOnceRef = useRef(false);
+  const lastEmittedSeenIdRef = useRef<string | null>(null);
+  const partnerTypingHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearSendTimer = useCallback((tempId?: string) => {
     if (!tempId) return;
@@ -266,6 +277,7 @@ export function useRandomChat(enabled: boolean) {
       setFriendState("none");
       setFriendshipId(null);
       setEndReason(null);
+      lastEmittedSeenIdRef.current = null;
       setPhase("chatting");
       setMessages([
         {
@@ -385,6 +397,10 @@ export function useRandomChat(enabled: boolean) {
       });
 
       if (payload.sender === "stranger") {
+        if (partnerTypingHideTimerRef.current) {
+          clearTimeout(partnerTypingHideTimerRef.current);
+          partnerTypingHideTimerRef.current = null;
+        }
         setPartnerTyping(false);
         setPartnerReconnecting(false);
       }
@@ -440,9 +456,49 @@ export function useRandomChat(enabled: boolean) {
       });
     };
 
+    const handleSeen = (payload: ServerSeenPayload) => {
+      if (activeRoomRef.current && payload.roomId !== activeRoomRef.current) return;
+      const seenAtMs = Date.parse(payload.seenAt) || Date.now();
+      const updatedIds: string[] = [];
+
+      setMessages((prev) => {
+        const targetIndex = prev.findIndex((m) => m.id === payload.messageId);
+        if (targetIndex === -1) return prev;
+
+        let changed = false;
+        const next = prev.map((m, idx) => {
+          if (idx <= targetIndex && m.sender === "me" && !m.seenAt) {
+            changed = true;
+            updatedIds.push(m.id);
+            return { ...m, seenAt: seenAtMs };
+          }
+          return m;
+        });
+        return changed ? next : prev;
+      });
+
+      if (updatedIds.length > 0) {
+        void markOutgoingMessagesSeen(payload.roomId, updatedIds, seenAtMs).catch(() => {
+          // Non-fatal if IndexedDB is blocked
+        });
+      }
+    };
+
     const handleTyping = (payload: ServerTypingPayload) => {
       if (payload.roomId !== activeRoomRef.current) return;
-      setPartnerTyping(Boolean(payload.isTyping));
+      if (partnerTypingHideTimerRef.current) {
+        clearTimeout(partnerTypingHideTimerRef.current);
+        partnerTypingHideTimerRef.current = null;
+      }
+      if (payload.isTyping) {
+        setPartnerTyping(true);
+      } else {
+        // Delay hiding briefly so back-to-back typing:false + chat:message swap in one frame
+        partnerTypingHideTimerRef.current = setTimeout(() => {
+          partnerTypingHideTimerRef.current = null;
+          setPartnerTyping(false);
+        }, TYPING_HIDE_DEBOUNCE_MS);
+      }
     };
 
     const handleEnded = (payload: ServerEndedPayload) => {
@@ -476,6 +532,7 @@ export function useRandomChat(enabled: boolean) {
     socket.on("chat:message", handleMessage);
     socket.on("chat:message:edited", handleMessageEdited);
     socket.on("chat:message:failed", handleMessageFailed);
+    socket.on("chat:seen", handleSeen);
     socket.on("chat:typing", handleTyping);
     socket.on("chat:ended", handleEnded);
 
@@ -490,6 +547,7 @@ export function useRandomChat(enabled: boolean) {
       socket.off("chat:message", handleMessage);
       socket.off("chat:message:edited", handleMessageEdited);
       socket.off("chat:message:failed", handleMessageFailed);
+      socket.off("chat:seen", handleSeen);
       socket.off("chat:typing", handleTyping);
       socket.off("chat:ended", handleEnded);
     };
@@ -503,6 +561,9 @@ export function useRandomChat(enabled: boolean) {
     return () => {
       if (typingStopTimerRef.current) {
         clearTimeout(typingStopTimerRef.current);
+      }
+      if (partnerTypingHideTimerRef.current) {
+        clearTimeout(partnerTypingHideTimerRef.current);
       }
       clearAllSendTimers();
       clearResumeTimer();
@@ -550,6 +611,17 @@ export function useRandomChat(enabled: boolean) {
       const currentRoom = activeRoomRef.current;
       if (!text || !messageId || !currentRoom || !socket || phase !== "chatting") return;
       socket.emit("chat:message:edit", { roomId: currentRoom, messageId, text });
+    },
+    [socket, phase]
+  );
+
+  const markSeenUpTo = useCallback(
+    (messageId: string) => {
+      const currentRoom = activeRoomRef.current;
+      if (!messageId || !currentRoom || !socket || phase !== "chatting") return;
+      if (lastEmittedSeenIdRef.current === messageId) return;
+      lastEmittedSeenIdRef.current = messageId;
+      socket.emit("chat:seen", { roomId: currentRoom, messageId });
     },
     [socket, phase]
   );
@@ -702,6 +774,7 @@ export function useRandomChat(enabled: boolean) {
     startSearch,
     sendMessage,
     editMessage,
+    markSeenUpTo,
     setTyping,
     skipChat,
     stopChat,
