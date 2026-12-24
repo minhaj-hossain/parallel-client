@@ -28,11 +28,15 @@ export function StaffLoginForm() {
       });
 
       if (!res.ok) {
-        setError(
-          res.status === 429
-            ? "Too many attempts. Please wait and try again."
-            : "Invalid credentials."
-        );
+        if (res.status === 429) {
+          setError("Too many attempts. Please wait and try again.");
+        } else if (res.status === 401) {
+          setError("Invalid credentials.");
+        } else if (res.status === 403) {
+          setError("Request blocked (origin not allowed).");
+        } else {
+          setError(`Sign-in service error (HTTP ${res.status}).`);
+        }
         return;
       }
 
