@@ -81,7 +81,7 @@ export function useSocket({
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
-      reconnectionDelayMax: 10000,
+      reconnectionDelayMax: 5000,
       randomizationFactor: 0.5,
     });
 

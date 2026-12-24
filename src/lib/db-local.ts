@@ -18,6 +18,7 @@ export interface LocalMessage {
   sender: MessageSender;
   text: string;
   sentAt: number;
+  editedAt?: number;
   filtered?: boolean;
 }
 
@@ -166,6 +167,22 @@ export async function getMessages(
     return items.slice(items.length - limit);
   }
   return items;
+}
+
+export async function updateLocalMessage(
+  id: string,
+  patch: Pick<LocalMessage, "text" | "editedAt" | "filtered">
+): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  const db = await getLocalDb();
+  const existing = await db.get("messages", id);
+  if (!existing) return;
+  await db.put("messages", {
+    ...existing,
+    text: patch.text,
+    editedAt: patch.editedAt,
+    ...(patch.filtered !== undefined ? { filtered: patch.filtered } : {}),
+  });
 }
 
 export async function clearAllLocalChats(): Promise<void> {

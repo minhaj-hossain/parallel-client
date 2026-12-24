@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AlertTriangle, ArrowDown, MessageCircle } from "lucide-react";
 import { AGE_VERIFIED_STORAGE_KEY } from "@/components/chat/AgeGateDialog";
 import { ChatBubble, TypingDots } from "@/components/chat/ChatBubble";
-import { ChatComposer } from "@/components/chat/ChatComposer";
+import { ChatComposer, type EditingMessageDraft } from "@/components/chat/ChatComposer";
 import { ChatHeader } from "@/components/chat/ChatHeader";
 import {
   MessageActionMenu,
@@ -13,7 +13,12 @@ import {
 } from "@/components/chat/MessageActionMenu";
 import { MutualFriendCard } from "@/components/chat/MutualFriendCard";
 import { ReportDialog } from "@/components/chat/ReportDialog";
-import { useRandomChat, type ChatMessageItem } from "@/hooks/useRandomChat";
+import {
+  MESSAGE_EDIT_WINDOW_MS,
+  useRandomChat,
+  type ChatMessageItem,
+} from "@/hooks/useRandomChat";
+import { useVisualViewport } from "@/hooks/useVisualViewport";
 
 const GROUP_WINDOW_MS = 60_000;
 const NEAR_BOTTOM_PX = 120;
@@ -42,15 +47,18 @@ export default function ChatPage() {
   const [menuState, setMenuState] = useState<{
     message: ChatMessageItem;
     anchor: MessageMenuAnchor | null;
+    openedAt: number;
   } | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [seenCount, setSeenCount] = useState(0);
   const [reportOpen, setReportOpen] = useState(false);
+  const [editingMessage, setEditingMessage] = useState<EditingMessageDraft | null>(null);
 
   const ageChecked = storedVerified !== null;
   const ageVerified = Boolean(storedVerified) || inlineVerified;
 
   const chat = useRandomChat(ageChecked && ageVerified);
+  const viewport = useVisualViewport();
   const scrollContainerRef = useRef<HTMLElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -177,7 +185,7 @@ export default function ChatPage() {
 
   const handleOpenMenu = useCallback(
     (message: ChatMessageItem, anchor: MessageMenuAnchor | null) => {
-      setMenuState({ message, anchor });
+      setMenuState({ message, anchor, openedAt: Date.now() });
     },
     []
   );
@@ -204,8 +212,36 @@ export default function ChatPage() {
         .filter((m) => m.sender === "stranger").length
     : 0;
 
+  const handleStartEdit = useCallback((message: ChatMessageItem) => {
+    setEditingMessage({ id: message.id, text: message.text });
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingMessage(null);
+  }, []);
+
+  const isMenuMessageEditable = Boolean(
+    menuState?.message &&
+      chat.phase === "chatting" &&
+      !isOffline &&
+      menuState.message.sender === "me" &&
+      !menuState.message.pending &&
+      !menuState.message.failed &&
+      !menuState.message.undelivered &&
+      menuState.openedAt - menuState.message.sentAt <= MESSAGE_EDIT_WINDOW_MS
+  );
+
+  const activeEditingMessage =
+    chat.phase === "chatting" && !isOffline ? editingMessage : null;
+
   return (
-    <div className="flex h-dvh flex-col bg-background text-foreground">
+    <div
+      className="fixed inset-x-0 flex flex-col overflow-hidden bg-background text-foreground"
+      style={{
+        top: viewport.offsetTop,
+        height: viewport.height !== null ? `${viewport.height}px` : "100dvh",
+      }}
+    >
       {/* Contextual Floating Chat Header */}
       <ChatHeader
         status={chat.status}
@@ -222,6 +258,7 @@ export default function ChatPage() {
         onClearHistory={() => {
           setExpandedTimestampId(null);
           setMenuState(null);
+          setEditingMessage(null);
           void chat.clearHistory();
         }}
       />
@@ -455,6 +492,9 @@ export default function ChatPage() {
           disabled={chat.phase !== "chatting" || isOffline}
           canSkip={chat.sessionReady && !isOffline && (chat.phase === "chatting" || chat.phase === "ended")}
           canStop={chat.phase === "chatting" || chat.phase === "searching"}
+          editingMessage={activeEditingMessage}
+          onCancelEdit={handleCancelEdit}
+          onSaveEdit={chat.editMessage}
           onSend={chat.sendMessage}
           onTyping={chat.setTyping}
           onSkip={chat.skipChat}
@@ -466,6 +506,8 @@ export default function ChatPage() {
       <MessageActionMenu
         message={menuState?.message ?? null}
         anchor={menuState?.anchor ?? null}
+        canEdit={isMenuMessageEditable}
+        onEdit={handleStartEdit}
         onClose={handleCloseMenu}
       />
 

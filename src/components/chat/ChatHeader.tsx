@@ -175,7 +175,7 @@ export function ChatHeader({
 
   return (
     <>
-      <header className="relative z-30 w-full shrink-0 px-3 pt-3 sm:px-6 sm:pt-4">
+      <header className="relative z-30 w-full shrink-0 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 sm:pt-4">
         <div className="mx-auto flex h-13 max-w-2xl items-center justify-between gap-2 rounded-full border border-border bg-header/95 px-2.5 backdrop-blur-md sm:px-3.5">
           {/* Left: Back + Partner context */}
           <div className="flex min-w-0 items-center gap-2">

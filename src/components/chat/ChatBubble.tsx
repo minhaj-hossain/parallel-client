@@ -50,7 +50,7 @@ export function ChatBubble({
   const showDeliveryStatus = Boolean(
     message.failed || message.pending || message.undelivered
   );
-  const showMeta = showDeliveryStatus || isTimestampOpen;
+  const showMeta = showDeliveryStatus || Boolean(message.editedAt) || isTimestampOpen;
 
   const bubbleRadius = isMe
     ? `rounded-2xl ${!isFirstInGroup ? "rounded-tr-md" : ""} ${
@@ -186,7 +186,11 @@ export function ChatBubble({
                 ? "Offline — not delivered"
                 : message.pending
                   ? "Sending…"
-                  : formatTime(message.sentAt)}
+                  : message.editedAt
+                    ? isTimestampOpen
+                      ? `${formatTime(message.sentAt)} · edited`
+                      : "edited"
+                    : formatTime(message.sentAt)}
           </span>
         </div>
       </div>

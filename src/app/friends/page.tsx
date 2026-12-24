@@ -20,6 +20,7 @@ import {
 } from "@/components/chat/MessageActionMenu";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { useFriends } from "@/hooks/useFriends";
+import { useVisualViewport } from "@/hooks/useVisualViewport";
 import type { ChatMessageItem } from "@/hooks/useRandomChat";
 
 const GROUP_WINDOW_MS = 60_000;
@@ -36,6 +37,7 @@ function formatRelative(epochMs: number): string {
 
 export default function FriendsPage() {
   const friendsState = useFriends();
+  const viewport = useVisualViewport();
   const [text, setText] = useState("");
   const [expandedTimestampId, setExpandedTimestampId] = useState<string | null>(null);
   const [menuState, setMenuState] = useState<{
@@ -119,9 +121,15 @@ export default function FriendsPage() {
   const isMobileThreadOpen = activeFriend !== null;
 
   return (
-    <div className="flex h-dvh flex-col bg-background text-foreground">
+    <div
+      className="fixed inset-x-0 flex flex-col overflow-hidden bg-background text-foreground"
+      style={{
+        top: viewport.offsetTop,
+        height: viewport.height !== null ? `${viewport.height}px` : "100dvh",
+      }}
+    >
       {/* Floating Dusk Pill Header */}
-      <header className="w-full shrink-0 px-3 pt-3 sm:px-6 sm:pt-4">
+      <header className="w-full shrink-0 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 sm:pt-4">
         <div className="mx-auto flex h-13 max-w-4xl items-center justify-between gap-2 rounded-full border border-border bg-header/95 px-2.5 backdrop-blur-md sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
             {isMobileThreadOpen ? (
@@ -477,7 +485,7 @@ export default function FriendsPage() {
                         : "Friend is offline (messages aren't queued on server)"
                     }
                     aria-label="Message friend"
-                    className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-sm leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
+                    className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-base leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm"
                   />
                   <button
                     type="button"

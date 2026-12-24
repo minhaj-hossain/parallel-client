@@ -1,14 +1,22 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { SendHorizonal, SkipForward, Square } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Pencil, SendHorizonal, SkipForward, Square, X } from "lucide-react";
 
 const MAX_LENGTH = 1000;
+
+export interface EditingMessageDraft {
+  id: string;
+  text: string;
+}
 
 interface ChatComposerProps {
   disabled: boolean;
   canSkip: boolean;
   canStop: boolean;
+  editingMessage?: EditingMessageDraft | null;
+  onCancelEdit?: () => void;
+  onSaveEdit?: (messageId: string, text: string) => void;
   onSend: (text: string) => void;
   onTyping: (isTyping: boolean) => void;
   onSkip: () => void;
@@ -19,13 +27,35 @@ export function ChatComposer({
   disabled,
   canSkip,
   canStop,
+  editingMessage = null,
+  onCancelEdit,
+  onSaveEdit,
   onSend,
   onTyping,
   onSkip,
   onStop,
 }: ChatComposerProps) {
   const [text, setText] = useState("");
+  const [prevEditingId, setPrevEditingId] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const nextEditingId = editingMessage?.id ?? null;
+  if (nextEditingId !== prevEditingId) {
+    setPrevEditingId(nextEditingId);
+    setText(editingMessage ? editingMessage.text : "");
+  }
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (editingMessage) {
+      resizeTextarea(el);
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    } else {
+      resetHeight();
+    }
+  }, [editingMessage]);
 
   function resetHeight() {
     if (textareaRef.current) {
@@ -50,6 +80,18 @@ export function ChatComposer({
   function submit() {
     const trimmed = text.trim();
     if (!trimmed || disabled) return;
+
+    if (editingMessage && onSaveEdit) {
+      if (trimmed !== editingMessage.text.trim()) {
+        onSaveEdit(editingMessage.id, trimmed);
+      }
+      onCancelEdit?.();
+      setText("");
+      resetHeight();
+      textareaRef.current?.focus();
+      return;
+    }
+
     onSend(trimmed);
     setText("");
     resetHeight();
@@ -59,7 +101,9 @@ export function ChatComposer({
   function handleChange(event: React.ChangeEvent<HTMLTextAreaElement>) {
     const next = event.target.value;
     setText(next);
-    onTyping(next.trim().length > 0);
+    if (!editingMessage) {
+      onTyping(next.trim().length > 0);
+    }
 
     const el = textareaRef.current;
     if (el) {
@@ -68,6 +112,11 @@ export function ChatComposer({
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Escape" && editingMessage) {
+      event.preventDefault();
+      onCancelEdit?.();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -77,6 +126,26 @@ export function ChatComposer({
   return (
     <div className="w-full px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-6">
       <div className="mx-auto max-w-2xl">
+        {editingMessage && (
+          <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface px-3 py-1.5 text-xs">
+            <span className="inline-flex min-w-0 items-center gap-2 text-foreground">
+              <Pencil className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+              <span className="truncate">
+                <strong className="font-semibold text-accent">Editing:</strong>{" "}
+                <span className="text-muted-foreground">{editingMessage.text}</span>
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={onCancelEdit}
+              aria-label="Cancel editing"
+              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {text.length >= 900 && (
           <div className="mb-1.5 text-right text-[11px] tabular-nums text-muted-foreground">
             {text.length}/{MAX_LENGTH}
@@ -121,17 +190,21 @@ export function ChatComposer({
             onBlur={() => onTyping(false)}
             placeholder={disabled ? "Waiting for a match…" : "Write a message…"}
             aria-label="Message"
-            className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-sm leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="whispr-textarea max-h-[120px] sm:max-h-[148px] min-h-[38px] flex-1 resize-none overflow-y-hidden bg-transparent py-2 pr-2 text-base leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
           />
 
           <button
             type="button"
             onClick={submit}
             disabled={disabled || text.trim().length === 0}
-            aria-label="Send message"
+            aria-label={editingMessage ? "Save edit" : "Send message"}
             className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-header"
           >
-            <SendHorizonal className="size-4" strokeWidth={2.2} aria-hidden="true" />
+            {editingMessage ? (
+              <Check className="size-4" strokeWidth={2.4} aria-hidden="true" />
+            ) : (
+              <SendHorizonal className="size-4" strokeWidth={2.2} aria-hidden="true" />
+            )}
           </button>
         </div>
       </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Pencil } from "lucide-react";
 import type { ChatMessageItem } from "@/hooks/useRandomChat";
 
 export interface MessageMenuAnchor {
@@ -12,16 +12,20 @@ export interface MessageMenuAnchor {
 interface MessageActionMenuProps {
   message: ChatMessageItem | null;
   anchor: MessageMenuAnchor | null;
+  canEdit?: boolean;
+  onEdit?: (message: ChatMessageItem) => void;
   onClose: () => void;
 }
 
 const POPOVER_WIDTH = 188;
-const POPOVER_HEIGHT = 64;
+const POPOVER_HEIGHT = 104;
 const EXIT_MS = 180;
 
 export function MessageActionMenu({
   message,
   anchor,
+  canEdit = false,
+  onEdit,
   onClose,
 }: MessageActionMenuProps) {
   const [copied, setCopied] = useState(false);
@@ -99,6 +103,14 @@ export function MessageActionMenu({
     }, 420);
   }
 
+  function handleEditClick() {
+    if (!message || !onEdit) return;
+    const target = message;
+    requestClose();
+    onEdit(target);
+  }
+
+  const showEdit = Boolean(canEdit && onEdit);
   const formattedTime = new Date(message.sentAt).toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
@@ -132,6 +144,17 @@ export function MessageActionMenu({
             closing ? "whispr-pop-out" : "whispr-pop-in"
           }`}
         >
+          {showEdit && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={handleEditClick}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-foreground transition-colors duration-150 hover:bg-surface-muted active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Pencil className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Edit message</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -169,6 +192,17 @@ export function MessageActionMenu({
             </p>
           </div>
 
+          {showEdit && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={handleEditClick}
+              className="flex h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left text-sm font-medium text-foreground transition-all duration-150 hover:bg-surface-muted active:scale-[0.98] active:bg-surface-muted"
+            >
+              <Pencil className="size-4 text-muted-foreground" aria-hidden="true" />
+              <span>Edit message</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
