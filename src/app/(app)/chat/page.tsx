@@ -414,6 +414,13 @@ export default function ChatPage() {
                   Expires: {new Date(chat.bannedInfo.expiresAt).toLocaleString()}
                 </p>
               )}
+              <button
+                type="button"
+                onClick={chat.retryConnection}
+                className="mt-5 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border px-4 text-xs font-medium text-foreground transition-colors hover:bg-surface-muted"
+              >
+                Check status
+              </button>
             </div>
           ) : chat.phase === "searching" ? (
             <div className="m-auto flex flex-col items-center text-center">

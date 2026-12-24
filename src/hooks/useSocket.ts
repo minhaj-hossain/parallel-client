@@ -93,6 +93,17 @@ export function useSocket({
     setIncomingFriendNotice(null);
   }, []);
 
+  const socketRef = useRef<Socket | null>(null);
+  const retryConnection = useCallback(() => {
+    const instance = socketRef.current;
+    if (!instance) return;
+    setBannedInfo(null);
+    setConnectionError(null);
+    setSessionReady(false);
+    setStatus("connecting");
+    instance.connect();
+  }, []);
+
   useEffect(() => {
     if (!enabled) return;
 
@@ -106,6 +117,7 @@ export function useSocket({
       reconnectionDelayMax: 5000,
       randomizationFactor: 0.5,
     });
+    socketRef.current = instance;
 
     let sessionRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let sessionRetryAttempt = 0;
@@ -262,6 +274,9 @@ export function useSocket({
       clearSessionRetry();
       instance.removeAllListeners();
       instance.disconnect();
+      if (socketRef.current === instance) {
+        socketRef.current = null;
+      }
       setSocket(null);
       setSessionReady(false);
     };
@@ -279,5 +294,6 @@ export function useSocket({
     clearWarning,
     incomingFriendNotice,
     clearFriendNotice,
+    retryConnection,
   };
 }
