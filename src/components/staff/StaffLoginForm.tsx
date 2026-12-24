@@ -40,6 +40,26 @@ export function StaffLoginForm() {
         return;
       }
 
+      // Verify the signed-in account is an active staff member before refreshing
+      const sessionRes = await fetch("/api/auth/get-session", {
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (sessionRes.ok) {
+        const sessionData = (await sessionRes.json()) as {
+          user?: { role?: string; isActive?: boolean };
+        } | null;
+        const user = sessionData?.user;
+        if (
+          !user ||
+          user.isActive !== true ||
+          (user.role !== "ADMIN" && user.role !== "MODERATOR")
+        ) {
+          setError("This account is not authorized to access the staff panel.");
+          return;
+        }
+      }
+
       router.refresh();
     } catch {
       setError("Unable to reach server. Please try again.");

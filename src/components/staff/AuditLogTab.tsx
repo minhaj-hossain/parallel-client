@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { useDebouncedValue, useStaffResource } from "@/hooks/useStaffResource";
 
 interface AuditLogEntry {
   id: string;
@@ -18,6 +19,12 @@ interface AuditLogEntry {
   };
 }
 
+interface AuditLogsResponse {
+  logs: AuditLogEntry[];
+  total: number;
+  hasMore: boolean;
+}
+
 const ACTION_FILTERS = [
   "ALL",
   "device.ban",
@@ -31,68 +38,51 @@ const ACTION_FILTERS = [
   "staff.update",
 ] as const;
 
-export function AuditLogTab({ searchQuery = "" }: { searchQuery?: string }) {
+const PAGE_SIZE = 25;
+
+interface AuditLogTabProps {
+  searchQuery?: string;
+  refreshToken?: number;
+}
+
+export function AuditLogTab({
+  searchQuery = "",
+  refreshToken = 0,
+}: AuditLogTabProps) {
   const [actionFilter, setActionFilter] = useState<string>("ALL");
-  const [logs, setLogs] = useState<AuditLogEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [pagination, setPagination] = useState<{ key: string; offset: number }>({
+    key: "ALL::",
+    offset: 0,
+  });
 
-  const loadLogs = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const query = actionFilter === "ALL" ? "" : `?action=${encodeURIComponent(actionFilter)}`;
-      const res = await fetch(`/api/admin/audit-logs${query}`, {
-        credentials: "include",
-      });
-      if (!res.ok) throw new Error("Failed to load audit logs.");
-      const data = (await res.json()) as { logs: AuditLogEntry[] };
-      setLogs(data.logs ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load audit logs.");
-    } finally {
-      setLoading(false);
-    }
-  }, [actionFilter]);
+  const debouncedQuery = useDebouncedValue(searchQuery.trim(), 250);
+  const filterKey = `${actionFilter}::${debouncedQuery}`;
+  const offset = pagination.key === filterKey ? pagination.offset : 0;
 
-  useEffect(() => {
-    let cancelled = false;
-    const query = actionFilter === "ALL" ? "" : `?action=${encodeURIComponent(actionFilter)}`;
-    fetch(`/api/admin/audit-logs${query}`, { credentials: "include" })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("Failed to load audit logs.");
-  return (await res.json()) as { logs: AuditLogEntry[] };
-      })
-      .then((data) => {
-        if (!cancelled) {
-          setLogs(data.logs ?? []);
-          setError(null);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load audit logs.");
-          setLoading(false);
-        }
-      });
+  const setOffset = (updater: (prev: number) => number) => {
+    setPagination((curr) => {
+      const prevOffset = curr.key === filterKey ? curr.offset : 0;
+      return { key: filterKey, offset: updater(prevOffset) };
+    });
+  };
 
-  return () => {
-      cancelled = true;
-    };
-  }, [actionFilter]);
+  const params = new URLSearchParams();
+  if (actionFilter !== "ALL") params.set("action", actionFilter);
+  if (debouncedQuery) params.set("q", debouncedQuery);
+  params.set("limit", String(PAGE_SIZE));
+  params.set("offset", String(offset));
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const visibleLogs = normalizedQuery
-    ? logs.filter(
-        (entry) =>
-          entry.action.toLowerCase().includes(normalizedQuery) ||
-          entry.actor.name.toLowerCase().includes(normalizedQuery) ||
-          entry.actor.email.toLowerCase().includes(normalizedQuery) ||
-          entry.targetType.toLowerCase().includes(normalizedQuery) ||
-          (entry.targetId ?? "").toLowerCase().includes(normalizedQuery)
-      )
-    : logs;
+  const { data, loading, error, reload } = useStaffResource<AuditLogsResponse>({
+    url: `/api/admin/audit-logs?${params.toString()}`,
+    refreshToken,
+    errorMessage: "Failed to load audit logs.",
+  });
+
+  const logs = data?.logs ?? [];
+  const total = data?.total ?? 0;
+  const hasMore = data?.hasMore ?? false;
+  const rangeStart = total === 0 ? 0 : offset + 1;
+  const rangeEnd = offset + logs.length;
 
   return (
     <div className="space-y-4">
@@ -112,7 +102,7 @@ export function AuditLogTab({ searchQuery = "" }: { searchQuery?: string }) {
 
         <button
           type="button"
-          onClick={() => void loadLogs()}
+          onClick={reload}
           className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground hover:bg-surface-muted hover:text-foreground"
         >
           <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -122,15 +112,15 @@ export function AuditLogTab({ searchQuery = "" }: { searchQuery?: string }) {
 
       {error && <p className="text-xs text-red-400">{error}</p>}
 
-      {loading ? (
+      {loading && logs.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">Loading audit trail…</p>
-      ) : visibleLogs.length === 0 ? (
+      ) : logs.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">
-          {normalizedQuery ? `No audit events match "${searchQuery}".` : "No audit events found."}
+          {debouncedQuery ? `No audit events match "${debouncedQuery}".` : "No audit events found."}
         </p>
       ) : (
         <div className="space-y-2">
-          {visibleLogs.map((entry) => (
+          {logs.map((entry) => (
             <div
               key={entry.id}
               className="rounded-xl border border-border bg-background/60 p-3.5"
@@ -167,6 +157,35 @@ export function AuditLogTab({ searchQuery = "" }: { searchQuery?: string }) {
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Pagination Bar */}
+      {total > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            Showing {rangeStart}–{rangeEnd} of {total}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={offset === 0 || loading}
+              onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-foreground hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="size-3.5" />
+              <span>Previous</span>
+            </button>
+            <button
+              type="button"
+              disabled={!hasMore || loading}
+              onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-foreground hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span>Next</span>
+              <ChevronRight className="size-3.5" />
+            </button>
+          </div>
         </div>
       )}
     </div>

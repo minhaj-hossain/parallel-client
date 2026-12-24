@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Ban, RefreshCw, ShieldCheck } from "lucide-react";
+import { useInlineConfirm, useStaffResource } from "@/hooks/useStaffResource";
 
 interface BannedDeviceItem {
   id: string;
@@ -11,69 +12,54 @@ interface BannedDeviceItem {
   lastSeenAt: string;
 }
 
-export function BansTab({ searchQuery = "" }: { searchQuery?: string }) {
-  const [bans, setBans] = useState<BannedDeviceItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+interface BansResponse {
+  bans: BannedDeviceItem[];
+}
+
+interface BansTabProps {
+  searchQuery?: string;
+  refreshToken?: number;
+  onMutated?: () => void;
+}
+
+export function BansTab({
+  searchQuery = "",
+  refreshToken = 0,
+  onMutated,
+}: BansTabProps) {
   const [deviceId, setDeviceId] = useState("");
   const [reason, setReason] = useState("");
   const [durationHours, setDurationHours] = useState(24);
   const [submitting, setSubmitting] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const loadBans = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/mod/bans", { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to load active bans.");
-      const data = (await res.json()) as { bans: BannedDeviceItem[] };
-      setBans(data.bans ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load active bans.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const confirm = useInlineConfirm(4000);
+  const { data, loading, error, reload } = useStaffResource<BansResponse>({
+    url: "/api/mod/bans",
+    refreshToken,
+    errorMessage: "Failed to load active bans.",
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/mod/bans", { credentials: "include" })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("Failed to load active bans.");
-  return (await res.json()) as { bans: BannedDeviceItem[] };
-      })
-      .then((data) => {
-        if (!cancelled) {
-          setBans(data.bans ?? []);
-          setError(null);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load active bans.");
-          setLoading(false);
-        }
-      });
-
-  return () => {
-      cancelled = true;
-    };
-  }, []);
+  const bans = data?.bans ?? [];
+  const displayError = actionError ?? error;
 
   async function handleManualBan(event: React.FormEvent) {
     event.preventDefault();
-    if (!deviceId.trim() || !reason.trim()) return;
+    const trimmedId = deviceId.trim();
+    const trimmedReason = reason.trim();
+    if (!trimmedId || !trimmedReason) return;
+
     setSubmitting(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await fetch("/api/mod/bans", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
-          deviceId: deviceId.trim(),
-          reason: reason.trim(),
+          deviceId: trimmedId,
+          reason: trimmedReason,
           durationHours: durationHours > 0 ? durationHours : null,
         }),
       });
@@ -83,25 +69,43 @@ export function BansTab({ searchQuery = "" }: { searchQuery?: string }) {
       }
       setDeviceId("");
       setReason("");
-      await loadBans();
+      reload();
+      onMutated?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to ban device.");
+      setActionError(err instanceof Error ? err.message : "Unable to ban device.");
     } finally {
       setSubmitting(false);
     }
   }
 
   async function handleUnban(targetId: string) {
-    setError(null);
+    const key = `unban:${targetId}`;
+    if (!confirm.isArmed(key)) {
+      confirm.armConfirm(key);
+      return;
+    }
+
+    setBusyId(targetId);
+    setActionError(null);
+    confirm.clearConfirm();
     try {
       const res = await fetch(`/api/mod/bans/${encodeURIComponent(targetId)}`, {
         method: "DELETE",
         credentials: "include",
       });
+      if (res.status === 409) {
+        setActionError("Device is already unbanned.");
+        reload();
+        onMutated?.();
+        return;
+      }
       if (!res.ok) throw new Error("Unable to unban device.");
-      await loadBans();
+      reload();
+      onMutated?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to unban device.");
+      setActionError(err instanceof Error ? err.message : "Unable to unban device.");
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -157,7 +161,7 @@ export function BansTab({ searchQuery = "" }: { searchQuery?: string }) {
           className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-red-500 px-3.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
         >
           <Ban className="size-3.5" />
-          <span>Ban</span>
+          <span>{submitting ? "Banning…" : "Ban"}</span>
         </button>
       </form>
 
@@ -167,7 +171,7 @@ export function BansTab({ searchQuery = "" }: { searchQuery?: string }) {
         </p>
         <button
           type="button"
-          onClick={() => void loadBans()}
+          onClick={reload}
           className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground hover:bg-surface-muted hover:text-foreground"
         >
           <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -175,9 +179,9 @@ export function BansTab({ searchQuery = "" }: { searchQuery?: string }) {
         </button>
       </div>
 
-      {error && <p className="text-xs text-red-400">{error}</p>}
+      {displayError && <p className="text-xs text-red-400">{displayError}</p>}
 
-      {loading ? (
+      {loading && bans.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">Loading bans…</p>
       ) : visibleBans.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">
@@ -185,34 +189,43 @@ export function BansTab({ searchQuery = "" }: { searchQuery?: string }) {
         </p>
       ) : (
         <div className="space-y-2">
-          {visibleBans.map((ban) => (
-            <div
-              key={ban.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/60 p-3.5"
-            >
-              <div className="min-w-0">
-                <p className="truncate font-mono text-xs font-semibold text-foreground">
-                  {ban.id}
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {ban.banReason || "No reason specified"}
-                </p>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  {ban.banExpiresAt
-                    ? `Expires: ${new Date(ban.banExpiresAt).toLocaleString()}`
-                    : "Permanent"}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleUnban(ban.id)}
-                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium text-foreground hover:bg-surface-muted"
+          {visibleBans.map((ban) => {
+            const busy = busyId === ban.id;
+            const armed = confirm.isArmed(`unban:${ban.id}`);
+            return (
+              <div
+                key={ban.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/60 p-3.5"
               >
-                <ShieldCheck className="size-3.5 text-accent" />
-                <span>Unban</span>
-              </button>
-            </div>
-          ))}
+                <div className="min-w-0">
+                  <p className="truncate font-mono text-xs font-semibold text-foreground">
+                    {ban.id}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {ban.banReason || "No reason specified"}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    {ban.banExpiresAt
+                      ? `Expires: ${new Date(ban.banExpiresAt).toLocaleString()}`
+                      : "Permanent"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleUnban(ban.id)}
+                  className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
+                    armed
+                      ? "border-accent bg-accent/15 text-accent"
+                      : "border-border text-foreground hover:bg-surface-muted"
+                  }`}
+                >
+                  <ShieldCheck className="size-3.5 text-accent" />
+                  <span>{armed ? "Confirm unban?" : "Unban"}</span>
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

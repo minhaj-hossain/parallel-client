@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { ArrowRight, RefreshCw } from "lucide-react";
 import {
   Area,
@@ -17,6 +17,14 @@ import {
   YAxis,
 } from "recharts";
 
+export interface RecentReportItem {
+  id: string;
+  reason: string;
+  status: "OPEN" | "RESOLVED" | "DISMISSED";
+  reportedId: string;
+  createdAt: string;
+}
+
 export interface ModStatsResponse {
   live: {
     onlineCount: number;
@@ -26,6 +34,7 @@ export interface ModStatsResponse {
   openReports: number;
   activeBans: number;
   enabledFilters: number;
+  disabledFilters?: number;
   totalFriendships: number;
   analytics?: {
     trend: Array<{
@@ -39,20 +48,17 @@ export interface ModStatsResponse {
       resolved: number;
       dismissed: number;
     };
-    recentReports: Array<{
-      id: string;
-      reason: string;
-      status: "OPEN" | "RESOLVED" | "DISMISSED";
-      reportedId: string;
-      createdAt: string;
-    }>;
+    recentReports: RecentReportItem[];
+    recentOpenReports?: RecentReportItem[];
   };
 }
 
 interface StatsTabProps {
+  stats: ModStatsResponse | null;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
   onNavigateReports: () => void;
-  onStatsLoaded?: (stats: ModStatsResponse) => void;
-  refreshToken?: number;
 }
 
 const TEAL = "#5bc0be";
@@ -72,11 +78,11 @@ function ChartTooltip({
   if (!active || !payload || payload.length === 0) return null;
 
   return (
-    <div className="rounded-lg border border-border bg-surface px-3 py-2 text-xs shadow-lg">
-      {label && <p className="mb-1 font-medium text-foreground">{label}</p>}
+    <div className="whispr-pop-in rounded-xl border border-border/80 bg-surface/92 px-3 py-2 text-xs shadow-[0_10px_28px_rgba(0,0,0,0.24)] backdrop-blur-md">
+      {label && <p className="mb-1.5 font-medium text-foreground">{label}</p>}
       <div className="space-y-1">
         {payload.map((entry, idx) => (
-          <div key={idx} className="flex items-center justify-between gap-4">
+          <div key={idx} className="flex items-center justify-between gap-5">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span
                 className="size-2 rounded-full"
@@ -115,54 +121,15 @@ function StatsSkeleton() {
   );
 }
 
-export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }: StatsTabProps) {
-  const [stats, setStats] = useState<ModStatsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadStats = useCallback(async () => {
-    try {
-      const res = await fetch("/api/mod/stats", { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to load analytics.");
-      const data = (await res.json()) as ModStatsResponse;
-      setStats(data);
-      setError(null);
-      onStatsLoaded?.(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load analytics.");
-    } finally {
-      setLoading(false);
-    }
-  }, [onStatsLoaded]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/mod/stats", { credentials: "include" })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("Failed to load analytics.");
-        return (await res.json()) as ModStatsResponse;
-      })
-      .then((data) => {
-        if (!cancelled) {
-          setStats(data);
-          setError(null);
-          setLoading(false);
-          onStatsLoaded?.(data);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load analytics.");
-          setLoading(false);
-        }
-      });
-
-    const interval = setInterval(() => void loadStats(), 15_000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [loadStats, onStatsLoaded, refreshToken]);
+export function StatsTab({
+  stats,
+  loading,
+  error,
+  onRetry,
+  onNavigateReports,
+}: StatsTabProps) {
+  const [hoveredSlice, setHoveredSlice] = useState<string | null>(null);
+  const [hoveredBar, setHoveredBar] = useState<number | null>(null);
 
   if (!stats && loading) {
     return <StatsSkeleton />;
@@ -174,7 +141,7 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
         <p className="text-sm font-medium text-red-400">{error}</p>
         <button
           type="button"
-          onClick={() => void loadStats()}
+          onClick={onRetry}
           className="mt-3 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium text-foreground hover:bg-surface-muted"
         >
           <RefreshCw className="size-3.5" />
@@ -201,14 +168,14 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
       stats.analytics.reportStatus.dismissed
     : stats.openReports;
 
-  const capacityData = [
+  const concurrencyData = [
     { name: "Online", value: stats.live.onlineCount, fill: TEAL },
-    { name: "Rooms", value: stats.live.activeRooms, fill: "#38bdf8" },
-    { name: "Queue", value: stats.live.queueSize, fill: AMBER },
-    { name: "Filters", value: stats.enabledFilters, fill: SLATE },
+    { name: "Random rooms", value: stats.live.activeRooms, fill: "#38bdf8" },
+    { name: "Queued", value: stats.live.queueSize, fill: AMBER },
   ];
 
   const recentReports = stats.analytics?.recentReports ?? [];
+  const disabledFilters = stats.disabledFilters ?? 0;
 
   return (
     <div className="space-y-5">
@@ -229,7 +196,7 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
             {stats.live.onlineCount}
           </p>
           <p className="mt-1 text-[11px] tabular-nums text-muted-foreground">
-            {stats.live.activeRooms} active rooms · {stats.live.queueSize} queued
+            {stats.live.activeRooms} random rooms · {stats.live.queueSize} queued
           </p>
         </div>
 
@@ -301,17 +268,17 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
               <AreaChart data={trend} margin={{ top: 6, right: 8, left: -24, bottom: 0 }}>
                 <defs>
                   <linearGradient id="whisprDevicesFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor={TEAL} stopOpacity={0.28} />
-                    <stop offset="95%" stopColor={TEAL} stopOpacity={0} />
+                    <stop offset="0%" stopColor={TEAL} stopOpacity={0.26} />
+                    <stop offset="100%" stopColor={TEAL} stopOpacity={0.0} />
                   </linearGradient>
                   <linearGradient id="whisprReportsFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor={AMBER} stopOpacity={0.22} />
-                    <stop offset="95%" stopColor={AMBER} stopOpacity={0} />
+                    <stop offset="0%" stopColor={AMBER} stopOpacity={0.2} />
+                    <stop offset="100%" stopColor={AMBER} stopOpacity={0.0} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid
                   stroke="currentColor"
-                  strokeOpacity={0.07}
+                  strokeOpacity={0.06}
                   vertical={false}
                 />
                 <XAxis
@@ -319,6 +286,7 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
                   tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
                   axisLine={false}
                   tickLine={false}
+                  dy={4}
                 />
                 <YAxis
                   allowDecimals={false}
@@ -326,22 +294,50 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
                   axisLine={false}
                   tickLine={false}
                 />
-                <Tooltip content={<ChartTooltip />} />
+                <Tooltip
+                  content={<ChartTooltip />}
+                  cursor={{
+                    stroke: "var(--muted-foreground)",
+                    strokeOpacity: 0.22,
+                    strokeWidth: 1,
+                    strokeDasharray: "3 3",
+                  }}
+                />
                 <Area
                   type="monotone"
                   dataKey="devices"
                   name="New devices"
                   stroke={TEAL}
-                  strokeWidth={2}
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
                   fill="url(#whisprDevicesFill)"
+                  animationDuration={650}
+                  animationEasing="ease-out"
+                  activeDot={{
+                    r: 4.5,
+                    fill: TEAL,
+                    stroke: TEAL,
+                    strokeOpacity: 0.24,
+                    strokeWidth: 7,
+                  }}
                 />
                 <Area
                   type="monotone"
                   dataKey="reports"
                   name="Reports"
                   stroke={AMBER}
-                  strokeWidth={2}
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
                   fill="url(#whisprReportsFill)"
+                  animationDuration={650}
+                  animationEasing="ease-out"
+                  activeDot={{
+                    r: 4.5,
+                    fill: AMBER,
+                    stroke: AMBER,
+                    strokeOpacity: 0.24,
+                    strokeWidth: 7,
+                  }}
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -368,53 +364,84 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
                       nameKey="name"
                       innerRadius={48}
                       outerRadius={70}
-                      paddingAngle={3}
+                      paddingAngle={4}
+                      cornerRadius={6}
                       stroke="none"
+                      animationDuration={650}
+                      animationEasing="ease-out"
+                      onMouseEnter={(_, index) => setHoveredSlice(statusData[index]?.name ?? null)}
+                      onMouseLeave={() => setHoveredSlice(null)}
                     >
-                      {statusData.map((entry) => (
-                        <Cell key={entry.name} fill={entry.color} />
-                      ))}
+                      {statusData.map((entry) => {
+                        const dimmed = hoveredSlice !== null && hoveredSlice !== entry.name;
+                        return (
+                          <Cell
+                            key={entry.name}
+                            fill={entry.color}
+                            fillOpacity={dimmed ? 0.32 : 1}
+                            style={{ transition: "fill-opacity 180ms ease" }}
+                          />
+                        );
+                      })}
                     </Pie>
                     <Tooltip content={<ChartTooltip />} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
-              <div className="mt-2 flex w-full justify-center gap-4 text-[11px]">
-                {statusData.map((entry) => (
-                  <div key={entry.name} className="flex items-center gap-1.5 text-muted-foreground">
-                    <span
-                      className="size-2 rounded-full"
-                      style={{ backgroundColor: entry.color }}
-                    />
-                    <span>{entry.name}</span>
-                    <span className="font-semibold tabular-nums text-foreground">
-                      {entry.value}
-                    </span>
-                  </div>
-                ))}
+              <div className="mt-2 flex w-full justify-center gap-3 text-[11px]">
+                {statusData.map((entry) => {
+                  const active = hoveredSlice === null || hoveredSlice === entry.name;
+                  return (
+                    <button
+                      key={entry.name}
+                      type="button"
+                      onMouseEnter={() => setHoveredSlice(entry.name)}
+                      onMouseLeave={() => setHoveredSlice(null)}
+                      onFocus={() => setHoveredSlice(entry.name)}
+                      onBlur={() => setHoveredSlice(null)}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-muted-foreground transition-opacity ${
+                        active ? "opacity-100" : "opacity-45"
+                      }`}
+                    >
+                      <span
+                        className="size-2 rounded-full"
+                        style={{ backgroundColor: entry.color }}
+                      />
+                      <span>{entry.name}</span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {entry.value}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
         </div>
       </div>
 
-      {/* Secondary Row: Live Capacity Bar + Recent Reports */}
+      {/* Secondary Row: Live Concurrency Bar + Recent Reports */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-border bg-surface p-4">
-          <h3 className="text-sm font-semibold text-foreground">Live Server Snapshot</h3>
+        <div className="flex flex-col rounded-xl border border-border bg-surface p-4">
+          <h3 className="text-sm font-semibold text-foreground">Live Concurrency</h3>
           <p className="mb-4 text-xs text-muted-foreground">
-            Current real-time connections and moderation rules
+            Real-time sockets and random-chat matchmaking (friend DMs excluded)
           </p>
 
-          <div className="h-48 w-full">
+          <div className="h-44 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={capacityData} margin={{ top: 4, right: 8, left: -24, bottom: 0 }}>
-                <CartesianGrid stroke="currentColor" strokeOpacity={0.07} vertical={false} />
+              <BarChart
+                data={concurrencyData}
+                margin={{ top: 4, right: 8, left: -24, bottom: 0 }}
+                onMouseLeave={() => setHoveredBar(null)}
+              >
+                <CartesianGrid stroke="currentColor" strokeOpacity={0.06} vertical={false} />
                 <XAxis
                   dataKey="name"
                   tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
                   axisLine={false}
                   tickLine={false}
+                  dy={4}
                 />
                 <YAxis
                   allowDecimals={false}
@@ -422,14 +449,58 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
                   axisLine={false}
                   tickLine={false}
                 />
-                <Tooltip content={<ChartTooltip />} cursor={{ fill: "var(--surface-muted)" }} />
-                <Bar dataKey="value" name="Count" radius={[6, 6, 0, 0]} maxBarSize={44}>
-                  {capacityData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.fill} />
-                  ))}
+                <Tooltip
+                  content={<ChartTooltip />}
+                  cursor={{ fill: "var(--accent)", fillOpacity: 0.06, radius: 10 }}
+                />
+                <Bar
+                  dataKey="value"
+                  name="Count"
+                  radius={[8, 8, 2, 2]}
+                  maxBarSize={48}
+                  animationDuration={650}
+                  animationEasing="ease-out"
+                  onMouseEnter={(_, index) => setHoveredBar(index)}
+                  onMouseLeave={() => setHoveredBar(null)}
+                >
+                  {concurrencyData.map((entry, idx) => {
+                    const dimmed = hoveredBar !== null && hoveredBar !== idx;
+                    return (
+                      <Cell
+                        key={entry.name}
+                        fill={entry.fill}
+                        fillOpacity={dimmed ? 0.35 : 0.92}
+                        style={{ transition: "fill-opacity 180ms ease" }}
+                      />
+                    );
+                  })}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[11px] text-muted-foreground">
+            <span>
+              Moderation rules:{" "}
+              <strong className="font-semibold tabular-nums text-foreground">
+                {stats.enabledFilters}
+              </strong>{" "}
+              enabled
+              {disabledFilters > 0 ? (
+                <>
+                  {" "}
+                  ·{" "}
+                  <strong className="font-semibold tabular-nums text-foreground">
+                    {disabledFilters}
+                  </strong>{" "}
+                  disabled
+                </>
+              ) : null}
+            </span>
+            <span className="tabular-nums">
+              <strong className="font-semibold text-foreground">{stats.activeBans}</strong> active
+              bans
+            </span>
           </div>
         </div>
 
@@ -482,10 +553,12 @@ export function StatsTab({ onNavigateReports, onStatsLoaded, refreshToken = 0 }:
                         aria-hidden="true"
                       />
                       <span className="text-[11px] tabular-nums text-muted-foreground">
-                        {new Date(item.createdAt).toLocaleDateString([], {
+                        {new Date(item.createdAt).toLocaleDateString("en-US", {
                           month: "short",
                           day: "numeric",
-                        })}
+                          timeZone: "UTC",
+                        })}{" "}
+                        UTC
                       </span>
                     </div>
                   </button>

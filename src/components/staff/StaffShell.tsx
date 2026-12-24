@@ -68,23 +68,23 @@ export function StaffShell({ user }: StaffShellProps) {
   const [refreshToken, setRefreshToken] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
   const [summary, setSummary] = useState<ModStatsResponse | null>(null);
-  const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [readNotifIds, setReadNotifIds] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = localStorage.getItem(`whispr-staff-read-notifs-${user.id}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === "string").slice(-200)
+        : [];
+    } catch {
+      return [];
+    }
+  });
 
   const readStorageKey = `whispr-staff-read-notifs-${user.id}`;
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(readStorageKey);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        const clean = parsed.filter((id): id is string => typeof id === "string").slice(-200);
-        queueMicrotask(() => setReadNotifIds(clean));
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }, [readStorageKey]);
 
   const persistReadIds = useCallback(
     (nextIds: string[]) => {
@@ -119,23 +119,84 @@ export function StaffShell({ user }: StaffShellProps) {
   const allNav = user.role === "ADMIN" ? [...MONITOR_NAV, ...ADMIN_NAV] : MONITOR_NAV;
   const activeItem = allNav.find((item) => item.id === activeTab) ?? MONITOR_NAV[0]!;
 
-  const handleStatsLoaded = useCallback((data: ModStatsResponse) => {
-    setSummary(data);
+  const fetchSummary = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetch("/api/mod/stats", {
+        credentials: "include",
+        signal,
+      });
+      if (!res.ok) throw new Error("Failed to load analytics.");
+      const data = (await res.json()) as ModStatsResponse;
+      setSummary(data);
+      setStatsError(null);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setStatsError(err instanceof Error ? err.message : "Failed to load analytics.");
+    } finally {
+      setStatsLoading(false);
+    }
   }, []);
 
-  // Load summary badge count on mount (for notification bell & Reports badge)
+  // Single source of truth for /api/mod/stats with visibility-aware 15s polling
   useEffect(() => {
+    let activeController: AbortController | null = null;
     let cancelled = false;
-    fetch("/api/mod/stats", { credentials: "include" })
-      .then(async (res) => (res.ok ? ((await res.json()) as ModStatsResponse) : null))
-      .then((data) => {
-        if (!cancelled && data) setSummary(data);
+
+    const runFetch = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
+      fetch("/api/mod/stats", {
+        credentials: "include",
+        signal: controller.signal,
       })
-      .catch(() => {});
+        .then(async (res) => {
+          if (!res.ok) throw new Error("Failed to load analytics.");
+          return (await res.json()) as ModStatsResponse;
+        })
+        .then((data) => {
+          if (!cancelled) {
+            setSummary(data);
+            setStatsError(null);
+            setStatsLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (cancelled || (err instanceof DOMException && err.name === "AbortError")) {
+            return;
+          }
+          setStatsError(err instanceof Error ? err.message : "Failed to load analytics.");
+          setStatsLoading(false);
+        });
+    };
+
+    runFetch();
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        runFetch();
+      }
+    }, 15_000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        runFetch();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       cancelled = true;
+      activeController?.abort();
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [refreshToken]);
+
+  const handleDataMutated = useCallback(() => {
+    void fetchSummary();
+  }, [fetchSummary]);
 
   // Keyboard shortcut: "/" or Cmd/Ctrl+K focuses search
   useEffect(() => {
@@ -176,6 +237,9 @@ export function StaffShell({ user }: StaffShellProps) {
   }, [notifOpen]);
 
   function selectTab(tab: StaffTab) {
+    if (tab !== activeTab) {
+      setSearchQuery("");
+    }
     setActiveTab(tab);
     setMobileNavOpen(false);
     setNotifOpen(false);
@@ -195,7 +259,9 @@ export function StaffShell({ user }: StaffShellProps) {
 
   const openReportsCount = summary?.openReports ?? 0;
   const openRecentReports =
-    summary?.analytics?.recentReports.filter((r) => r.status === "OPEN") ?? [];
+    summary?.analytics?.recentOpenReports ??
+    summary?.analytics?.recentReports.filter((r) => r.status === "OPEN") ??
+    [];
   const readIdSet = new Set(readNotifIds);
   const unreadReports = openRecentReports.filter((r) => !readIdSet.has(r.id));
   const unreadCount = unreadReports.length;
@@ -236,11 +302,10 @@ export function StaffShell({ user }: StaffShellProps) {
                     key={item.id}
                     type="button"
                     onClick={() => selectTab(item.id)}
-                    className={`flex h-9 w-full cursor-pointer items-center justify-between rounded-lg px-2.5 text-xs font-medium transition-colors ${
-                      active
-                        ? "bg-accent/12 text-accent"
-                        : "text-muted-foreground hover:bg-surface-muted hover:text-foreground"
-                    }`}
+                    className={`flex h-9 w-full cursor-pointer items-center justify-between rounded-lg px-2.5 text-xs font-medium transition-colors ${active
+                      ? "bg-accent/12 text-accent"
+                      : "text-muted-foreground hover:bg-surface-muted hover:text-foreground"
+                      }`}
                   >
                     <span className="inline-flex items-center gap-2.5">
                       <Icon className="size-4" aria-hidden="true" />
@@ -271,11 +336,10 @@ export function StaffShell({ user }: StaffShellProps) {
                       key={item.id}
                       type="button"
                       onClick={() => selectTab(item.id)}
-                      className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
-                        active
-                          ? "bg-accent/12 text-accent"
-                          : "text-muted-foreground hover:bg-surface-muted hover:text-foreground"
-                      }`}
+                      className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${active
+                        ? "bg-accent/12 text-accent"
+                        : "text-muted-foreground hover:bg-surface-muted hover:text-foreground"
+                        }`}
                     >
                       <Icon className="size-4" aria-hidden="true" />
                       {item.label}
@@ -444,9 +508,8 @@ export function StaffShell({ user }: StaffShellProps) {
                         return (
                           <li
                             key={item.id}
-                            className={`flex items-start gap-2 px-3.5 py-2.5 transition-colors hover:bg-surface-muted ${
-                              isUnread ? "bg-amber-500/[0.04]" : "opacity-65"
-                            }`}
+                            className={`flex items-start gap-2 px-3.5 py-2.5 transition-colors hover:bg-surface-muted ${isUnread ? "bg-amber-500/[0.04]" : "opacity-65"
+                              }`}
                           >
                             <button
                               type="button"
@@ -457,16 +520,14 @@ export function StaffShell({ user }: StaffShellProps) {
                               className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left"
                             >
                               <span
-                                className={`mt-1.5 size-1.5 shrink-0 rounded-full ${
-                                  isUnread ? "bg-amber-400" : "bg-transparent"
-                                }`}
+                                className={`mt-1.5 size-1.5 shrink-0 rounded-full ${isUnread ? "bg-amber-400" : "bg-transparent"
+                                  }`}
                                 aria-hidden="true"
                               />
                               <div className="min-w-0 flex-1">
                                 <p
-                                  className={`truncate text-xs text-foreground ${
-                                    isUnread ? "font-semibold" : "font-normal"
-                                  }`}
+                                  className={`truncate text-xs text-foreground ${isUnread ? "font-semibold" : "font-normal"
+                                    }`}
                                 >
                                   New report: {item.reason}
                                 </p>
@@ -545,34 +606,52 @@ export function StaffShell({ user }: StaffShellProps) {
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6">
           {activeTab === "stats" && (
             <StatsTab
+              stats={summary}
+              loading={statsLoading}
+              error={statsError}
+              onRetry={() => void fetchSummary()}
               onNavigateReports={() => selectTab("reports")}
-              onStatsLoaded={handleStatsLoaded}
-              refreshToken={refreshToken}
             />
           )}
           {activeTab === "reports" && (
             <div className="rounded-xl border border-border bg-surface p-4 sm:p-5">
-              <ReportsTab searchQuery={searchQuery} />
+              <ReportsTab
+                searchQuery={searchQuery}
+                refreshToken={refreshToken}
+                onMutated={handleDataMutated}
+              />
             </div>
           )}
           {activeTab === "bans" && (
             <div className="rounded-xl border border-border bg-surface p-4 sm:p-5">
-              <BansTab searchQuery={searchQuery} />
+              <BansTab
+                searchQuery={searchQuery}
+                refreshToken={refreshToken}
+                onMutated={handleDataMutated}
+              />
             </div>
           )}
           {activeTab === "filters" && (
             <div className="rounded-xl border border-border bg-surface p-4 sm:p-5">
-              <FiltersTab searchQuery={searchQuery} />
+              <FiltersTab
+                searchQuery={searchQuery}
+                refreshToken={refreshToken}
+                onMutated={handleDataMutated}
+              />
             </div>
           )}
           {activeTab === "staff" && user.role === "ADMIN" && (
             <div className="rounded-xl border border-border bg-surface p-4 sm:p-5">
-              <StaffRolesTab currentUserId={user.id} searchQuery={searchQuery} />
+              <StaffRolesTab
+                currentUserId={user.id}
+                searchQuery={searchQuery}
+                refreshToken={refreshToken}
+              />
             </div>
           )}
           {activeTab === "audit" && user.role === "ADMIN" && (
             <div className="rounded-xl border border-border bg-surface p-4 sm:p-5">
-              <AuditLogTab searchQuery={searchQuery} />
+              <AuditLogTab searchQuery={searchQuery} refreshToken={refreshToken} />
             </div>
           )}
         </main>

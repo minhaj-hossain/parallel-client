@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { RefreshCw, UserPlus } from "lucide-react";
+import { useInlineConfirm, useStaffResource } from "@/hooks/useStaffResource";
 
 interface StaffAccount {
   id: string;
@@ -12,67 +13,43 @@ interface StaffAccount {
   createdAt: string;
 }
 
+interface StaffResponse {
+  staff: StaffAccount[];
+}
+
+interface StaffRolesTabProps {
+  currentUserId: string;
+  searchQuery?: string;
+  refreshToken?: number;
+}
+
 export function StaffRolesTab({
   currentUserId,
   searchQuery = "",
-}: {
-  currentUserId: string;
-  searchQuery?: string;
-}) {
-  const [staff, setStaff] = useState<StaffAccount[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  refreshToken = 0,
+}: StaffRolesTabProps) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<"MODERATOR" | "ADMIN">("MODERATOR");
   const [submitting, setSubmitting] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const loadStaff = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/admin/staff", { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to load staff accounts.");
-      const data = (await res.json()) as { staff: StaffAccount[] };
-      setStaff(data.staff ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load staff accounts.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const confirm = useInlineConfirm(4000);
+  const { data, loading, error, reload } = useStaffResource<StaffResponse>({
+    url: "/api/admin/staff",
+    refreshToken,
+    errorMessage: "Failed to load staff accounts.",
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/admin/staff", { credentials: "include" })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("Failed to load staff accounts.");
-  return (await res.json()) as { staff: StaffAccount[] };
-      })
-      .then((data) => {
-        if (!cancelled) {
-          setStaff(data.staff ?? []);
-          setError(null);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load staff accounts.");
-          setLoading(false);
-        }
-      });
-
-  return () => {
-      cancelled = true;
-    };
-  }, []);
+  const staff = data?.staff ?? [];
+  const displayError = actionError ?? error;
 
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault();
     setSubmitting(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await fetch("/api/admin/staff", {
         method: "POST",
@@ -93,9 +70,9 @@ export function StaffRolesTab({
       setEmail("");
       setPassword("");
       setRole("MODERATOR");
-      await loadStaff();
+      reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create staff account.");
+      setActionError(err instanceof Error ? err.message : "Unable to create staff account.");
     } finally {
       setSubmitting(false);
     }
@@ -105,7 +82,9 @@ export function StaffRolesTab({
     accountId: string,
     patch: { role?: "ADMIN" | "MODERATOR"; isActive?: boolean }
   ) {
-    setError(null);
+    setBusyId(accountId);
+    setActionError(null);
+    confirm.clearConfirm();
     try {
       const res = await fetch(`/api/admin/staff/${accountId}`, {
         method: "PATCH",
@@ -117,10 +96,23 @@ export function StaffRolesTab({
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error || "Unable to update staff account.");
       }
-      await loadStaff();
+      reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to update staff account.");
+      setActionError(err instanceof Error ? err.message : "Unable to update staff account.");
+    } finally {
+      setBusyId(null);
     }
+  }
+
+  function handleActiveClick(account: StaffAccount) {
+    if (account.isActive) {
+      const key = `revoke:${account.id}`;
+      if (!confirm.isArmed(key)) {
+        confirm.armConfirm(key);
+        return;
+      }
+    }
+    void handleUpdate(account.id, { isActive: !account.isActive });
   }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -184,7 +176,7 @@ export function StaffRolesTab({
           className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-50"
         >
           <UserPlus className="size-3.5" />
-          <span>Add staff</span>
+          <span>{submitting ? "Adding…" : "Add staff"}</span>
         </button>
       </form>
 
@@ -194,7 +186,7 @@ export function StaffRolesTab({
         </p>
         <button
           type="button"
-          onClick={() => void loadStaff()}
+          onClick={reload}
           className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground hover:bg-surface-muted hover:text-foreground"
         >
           <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -202,9 +194,9 @@ export function StaffRolesTab({
         </button>
       </div>
 
-      {error && <p className="text-xs text-red-400">{error}</p>}
+      {displayError && <p className="text-xs text-red-400">{displayError}</p>}
 
-      {loading ? (
+      {loading && staff.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">Loading staff…</p>
       ) : visibleStaff.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">
@@ -214,7 +206,9 @@ export function StaffRolesTab({
         <div className="space-y-2">
           {visibleStaff.map((account) => {
             const isSelf = account.id === currentUserId;
-  return (
+            const busy = busyId === account.id;
+            const revokeArmed = confirm.isArmed(`revoke:${account.id}`);
+            return (
               <div
                 key={account.id}
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/60 p-3.5"
@@ -247,27 +241,33 @@ export function StaffRolesTab({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() =>
                         void handleUpdate(account.id, {
                           role: account.role === "ADMIN" ? "MODERATOR" : "ADMIN",
                         })
                       }
-                      className="h-8 cursor-pointer rounded-lg border border-border px-3 text-xs font-medium text-foreground hover:bg-surface-muted"
+                      className="h-8 cursor-pointer rounded-lg border border-border px-3 text-xs font-medium text-foreground hover:bg-surface-muted disabled:opacity-50"
                     >
                       {account.role === "ADMIN" ? "Set MODERATOR" : "Promote ADMIN"}
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        void handleUpdate(account.id, { isActive: !account.isActive })
-                      }
-                      className={`h-8 cursor-pointer rounded-lg border px-3 text-xs font-medium ${
+                      disabled={busy}
+                      onClick={() => handleActiveClick(account)}
+                      className={`h-8 cursor-pointer rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
                         account.isActive
-                          ? "border-red-500/40 text-red-400 hover:bg-red-500/10"
+                          ? revokeArmed
+                            ? "border-red-500 bg-red-500/15 text-red-400"
+                            : "border-red-500/40 text-red-400 hover:bg-red-500/10"
                           : "border-accent/40 text-accent hover:bg-accent/10"
                       }`}
                     >
-                      {account.isActive ? "Revoke" : "Reactivate"}
+                      {account.isActive
+                        ? revokeArmed
+                          ? "Confirm revoke?"
+                          : "Revoke"
+                        : "Reactivate"}
                     </button>
                   </div>
                 )}

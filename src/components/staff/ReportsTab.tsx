@@ -1,7 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Ban, Check, RefreshCw, X } from "lucide-react";
+import { useState } from "react";
+import { Ban, Check, ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
+import {
+  useDebouncedValue,
+  useInlineConfirm,
+  useStaffResource,
+} from "@/hooks/useStaffResource";
 
 interface SnapshotMessage {
   sender?: "me" | "stranger" | string;
@@ -18,65 +23,78 @@ interface ReportItem {
   status: "OPEN" | "RESOLVED" | "DISMISSED";
   createdAt: string;
   resolvedAt: string | null;
+  reviewedBy?: {
+    name: string;
+    email: string;
+  } | null;
+}
+
+interface ReportsResponse {
+  reports: ReportItem[];
+  total: number;
+  hasMore: boolean;
 }
 
 type StatusFilter = "OPEN" | "RESOLVED" | "DISMISSED" | "ALL";
 
-export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
+const PAGE_SIZE = 20;
+
+interface ReportsTabProps {
+  searchQuery?: string;
+  refreshToken?: number;
+  onMutated?: () => void;
+}
+
+function formatBanDuration(hours: number): string {
+  if (hours <= 0) return "perm";
+  if (hours >= 24 && hours % 24 === 0) return `${hours / 24}d`;
+  return `${hours}h`;
+}
+
+export function ReportsTab({
+  searchQuery = "",
+  refreshToken = 0,
+  onMutated,
+}: ReportsTabProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("OPEN");
-  const [reports, setReports] = useState<ReportItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [pagination, setPagination] = useState<{ key: string; offset: number }>({
+    key: "OPEN::",
+    offset: 0,
+  });
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [banHours, setBanHours] = useState<number>(24);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const loadReports = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const query = statusFilter === "ALL" ? "" : `?status=${statusFilter}`;
-      const res = await fetch(`/api/mod/reports${query}`, {
-        credentials: "include",
-      });
-      if (!res.ok) {
-        throw new Error("Failed to load reports.");
-      }
-      const data = (await res.json()) as { reports: ReportItem[] };
-      setReports(data.reports ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load reports.");
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter]);
+  const debouncedQuery = useDebouncedValue(searchQuery.trim(), 250);
+  const confirm = useInlineConfirm(4000);
 
-  useEffect(() => {
-    let cancelled = false;
-    const query = statusFilter === "ALL" ? "" : `?status=${statusFilter}`;
-    fetch(`/api/mod/reports${query}`, { credentials: "include" })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("Failed to load reports.");
-  return (await res.json()) as { reports: ReportItem[] };
-      })
-      .then((data) => {
-        if (!cancelled) {
-          setReports(data.reports ?? []);
-          setError(null);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load reports.");
-          setLoading(false);
-        }
-      });
+  const filterKey = `${statusFilter}::${debouncedQuery}`;
+  const offset = pagination.key === filterKey ? pagination.offset : 0;
 
-  return () => {
-      cancelled = true;
-    };
-  }, [statusFilter]);
+  const setOffset = (updater: (prev: number) => number) => {
+    setPagination((curr) => {
+      const prevOffset = curr.key === filterKey ? curr.offset : 0;
+      return { key: filterKey, offset: updater(prevOffset) };
+    });
+  };
+
+  const params = new URLSearchParams();
+  if (statusFilter !== "ALL") params.set("status", statusFilter);
+  if (debouncedQuery) params.set("q", debouncedQuery);
+  params.set("limit", String(PAGE_SIZE));
+  params.set("offset", String(offset));
+
+  const { data, loading, error, reload } = useStaffResource<ReportsResponse>({
+    url: `/api/mod/reports?${params.toString()}`,
+    refreshToken,
+    errorMessage: "Failed to load reports.",
+  });
+
+  const reports = data?.reports ?? [];
+  const total = data?.total ?? 0;
+  const hasMore = data?.hasMore ?? false;
+  const displayError = actionError ?? error;
 
   async function handleAction(
     report: ReportItem,
@@ -84,7 +102,8 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
     banDevice: boolean
   ) {
     setBusyId(report.id);
-    setError(null);
+    setActionError(null);
+    confirm.clearConfirm();
     try {
       const res = await fetch(`/api/mod/reports/${report.id}`, {
         method: "PATCH",
@@ -95,37 +114,45 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
           banDevice,
           ...(banDevice
             ? {
-                banReason: `Banned from report: ${report.reason}`,
-                banDurationHours: banHours > 0 ? banHours : null,
-              }
+              banReason: `Banned from report: ${report.reason}`,
+              banDurationHours: banHours > 0 ? banHours : null,
+            }
             : {}),
         }),
       });
-      if (!res.ok) {
-        throw new Error("Unable to update report.");
+
+      if (res.status === 409) {
+        setActionError("This report was already reviewed by another moderator.");
+        reload();
+        onMutated?.();
+        return;
       }
-      await loadReports();
+
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || "Unable to update report.");
+      }
+
+      reload();
+      onMutated?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to update report.");
+      setActionError(err instanceof Error ? err.message : "Unable to update report.");
     } finally {
       setBusyId(null);
     }
   }
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const visibleReports = normalizedQuery
-    ? reports.filter((report) => {
-        const snapshotText = Array.isArray(report.snapshotJson)
-          ? report.snapshotJson.map((m) => m.text ?? "").join(" ")
-          : "";
-        return (
-          report.reason.toLowerCase().includes(normalizedQuery) ||
-          report.reportedId.toLowerCase().includes(normalizedQuery) ||
-          report.reporterId.toLowerCase().includes(normalizedQuery) ||
-          snapshotText.toLowerCase().includes(normalizedQuery)
-        );
-      })
-    : reports;
+  function handleBanClick(report: ReportItem) {
+    const key = `ban:${report.id}`;
+    if (!confirm.isArmed(key)) {
+      confirm.armConfirm(key);
+      return;
+    }
+    void handleAction(report, "RESOLVED", true);
+  }
+
+  const rangeStart = total === 0 ? 0 : offset + 1;
+  const rangeEnd = offset + reports.length;
 
   return (
     <div className="space-y-4">
@@ -135,12 +162,14 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
             <button
               key={status}
               type="button"
-              onClick={() => setStatusFilter(status)}
-              className={`h-8 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors ${
-                statusFilter === status
-                  ? "bg-accent text-accent-foreground"
-                  : "border border-border text-muted-foreground hover:bg-surface-muted hover:text-foreground"
-              }`}
+              onClick={() => {
+                setStatusFilter(status);
+                confirm.clearConfirm();
+              }}
+              className={`h-8 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors ${statusFilter === status
+                ? "bg-accent text-accent-foreground"
+                : "border border-border text-muted-foreground hover:bg-surface-muted hover:text-foreground"
+                }`}
             >
               {status}
             </button>
@@ -152,7 +181,10 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
             <span>Ban duration</span>
             <select
               value={banHours}
-              onChange={(e) => setBanHours(Number(e.target.value))}
+              onChange={(e) => {
+                setBanHours(Number(e.target.value));
+                confirm.clearConfirm();
+              }}
               className="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground"
             >
               <option value={1}>1h</option>
@@ -164,7 +196,7 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
           </label>
           <button
             type="button"
-            onClick={() => void loadReports()}
+            onClick={reload}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground hover:bg-surface-muted hover:text-foreground"
           >
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -173,24 +205,25 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
         </div>
       </div>
 
-      {error && <p className="text-xs text-red-400">{error}</p>}
+      {displayError && <p className="text-xs text-red-400">{displayError}</p>}
 
-      {loading ? (
+      {loading && reports.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">Loading reports…</p>
-      ) : visibleReports.length === 0 ? (
+      ) : reports.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">
-          {normalizedQuery
-            ? `No reports match "${searchQuery}".`
+          {debouncedQuery
+            ? `No reports match "${debouncedQuery}".`
             : `No ${statusFilter === "ALL" ? "" : statusFilter.toLowerCase()} reports found.`}
         </p>
       ) : (
         <div className="space-y-3">
-          {visibleReports.map((report) => {
+          {reports.map((report) => {
             const snapshot = Array.isArray(report.snapshotJson) ? report.snapshotJson : [];
             const expanded = expandedId === report.id;
             const busy = busyId === report.id;
+            const banArmed = confirm.isArmed(`ban:${report.id}`);
 
-  return (
+            return (
               <div
                 key={report.id}
                 className="rounded-xl border border-border bg-background/60 p-4"
@@ -199,13 +232,12 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          report.status === "OPEN"
-                            ? "bg-amber-500/15 text-amber-400"
-                            : report.status === "RESOLVED"
-                              ? "bg-accent/15 text-accent"
-                              : "bg-surface-muted text-muted-foreground"
-                        }`}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${report.status === "OPEN"
+                          ? "bg-amber-500/15 text-amber-400"
+                          : report.status === "RESOLVED"
+                            ? "bg-accent/15 text-accent"
+                            : "bg-surface-muted text-muted-foreground"
+                          }`}
                       >
                         {report.status}
                       </span>
@@ -218,6 +250,20 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
                       <code className="font-mono text-foreground">{report.reportedId}</code> ·{" "}
                       {new Date(report.createdAt).toLocaleString()}
                     </p>
+                    {report.status !== "OPEN" && (report.reviewedBy || report.resolvedAt) && (
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        Reviewed
+                        {report.reviewedBy ? (
+                          <>
+                            {" "}
+                            by <span className="font-medium text-foreground">{report.reviewedBy.name}</span>
+                          </>
+                        ) : null}
+                        {report.resolvedAt
+                          ? ` on ${new Date(report.resolvedAt).toLocaleString()}`
+                          : null}
+                      </p>
+                    )}
                   </div>
 
                   <button
@@ -237,13 +283,12 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
                       snapshot.map((msg, idx) => (
                         <div key={idx} className="text-xs">
                           <span
-                            className={`font-semibold ${
-                              msg.sender === "stranger" ? "text-red-400" : "text-accent"
-                            }`}
+                            className={`font-semibold ${msg.sender === "stranger" ? "text-red-400" : "text-accent"
+                              }`}
                           >
                             {msg.sender === "stranger" ? "Reported" : "Reporter"}:
                           </span>{" "}
-                          <span className="text-foreground break-words">{msg.text}</span>
+                          <span className="break-words text-foreground">{msg.text}</span>
                         </div>
                       ))
                     )}
@@ -255,11 +300,16 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleAction(report, "RESOLVED", true)}
-                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-red-500 px-3 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                      onClick={() => handleBanClick(report)}
+                      className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-50 ${banArmed ? "bg-red-600 ring-2 ring-red-400/50" : "bg-red-500"
+                        }`}
                     >
                       <Ban className="size-3.5" />
-                      <span>Resolve &amp; Ban</span>
+                      <span>
+                        {banArmed
+                          ? `Confirm ${formatBanDuration(banHours)} ban?`
+                          : "Resolve & Ban"}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -284,6 +334,35 @@ export function ReportsTab({ searchQuery = "" }: { searchQuery?: string }) {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Pagination Bar */}
+      {total > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            Showing {rangeStart}–{rangeEnd} of {total}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={offset === 0 || loading}
+              onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-foreground hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="size-3.5" />
+              <span>Previous</span>
+            </button>
+            <button
+              type="button"
+              disabled={!hasMore || loading}
+              onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-foreground hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span>Next</span>
+              <ChevronRight className="size-3.5" />
+            </button>
+          </div>
         </div>
       )}
     </div>
